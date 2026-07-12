@@ -11,33 +11,36 @@ import (
 	"time"
 )
 
-const claudeAPIURL = "https://api.anthropic.com/v1/messages"
+const openAIAPIURL = "https://api.openai.com/v1/chat/completions"
+const openAIModel = "gpt-4o"
 
-type claudeRequest struct {
-	Model     string           `json:"model"`
-	MaxTokens int              `json:"max_tokens"`
-	Messages  []claudeMessage  `json:"messages"`
+type openAIRequest struct {
+	Model     string          `json:"model"`
+	MaxTokens int             `json:"max_tokens"`
+	Messages  []openAIMessage `json:"messages"`
 }
 
-type claudeMessage struct {
+type openAIMessage struct {
 	Role    string `json:"role"`
 	Content string `json:"content"`
 }
 
-type claudeResponse struct {
-	Content []struct {
-		Text string `json:"text"`
-	} `json:"content"`
+type openAIResponse struct {
+	Choices []struct {
+		Message struct {
+			Content string `json:"content"`
+		} `json:"message"`
+	} `json:"choices"`
 	Error *struct {
 		Message string `json:"message"`
 	} `json:"error"`
 }
 
-func callClaude(ctx context.Context, apiKey, prompt string) (string, error) {
-	reqBody := claudeRequest{
-		Model:     "claude-sonnet-4-20250514",
+func callOpenAI(ctx context.Context, apiKey, prompt string) (string, error) {
+	reqBody := openAIRequest{
+		Model:     openAIModel,
 		MaxTokens: 2048,
-		Messages: []claudeMessage{
+		Messages: []openAIMessage{
 			{Role: "user", Content: prompt},
 		},
 	}
@@ -47,13 +50,12 @@ func callClaude(ctx context.Context, apiKey, prompt string) (string, error) {
 		return "", fmt.Errorf("marshal request: %w", err)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, "POST", claudeAPIURL, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, "POST", openAIAPIURL, bytes.NewReader(body))
 	if err != nil {
 		return "", fmt.Errorf("create request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("x-api-key", apiKey)
-	req.Header.Set("anthropic-version", "2023-06-01")
+	req.Header.Set("Authorization", "Bearer "+apiKey)
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -79,18 +81,18 @@ func callClaude(ctx context.Context, apiKey, prompt string) (string, error) {
 		return "", fmt.Errorf("api error %d: %s", resp.StatusCode, string(respBody))
 	}
 
-	var result claudeResponse
+	var result openAIResponse
 	if err := json.Unmarshal(respBody, &result); err != nil {
 		return "", fmt.Errorf("parse response: %w", err)
 	}
 
 	if result.Error != nil {
-		return "", fmt.Errorf("claude error: %s", result.Error.Message)
+		return "", fmt.Errorf("openai error: %s", result.Error.Message)
 	}
 
-	if len(result.Content) == 0 {
-		return "", fmt.Errorf("empty response from claude")
+	if len(result.Choices) == 0 {
+		return "", fmt.Errorf("empty response from openai")
 	}
 
-	return result.Content[0].Text, nil
+	return result.Choices[0].Message.Content, nil
 }

@@ -25,7 +25,7 @@ The message should be polite, casual, and natural — like something a real pers
 Return ONLY the message text, nothing else.`, c.PersonName, c.Title, c.Context, c.SourceQuote, c.SourceTime)
 
 	reqBody := map[string]any{
-		"model":      "claude-sonnet-4-20250514",
+		"model":      "gpt-4o",
 		"max_tokens": 256,
 		"messages": []map[string]string{
 			{"role": "user", "content": prompt},
@@ -37,13 +37,12 @@ Return ONLY the message text, nothing else.`, c.PersonName, c.Title, c.Context, 
 		return "", err
 	}
 
-	req, err := http.NewRequestWithContext(ctx, "POST", "https://api.anthropic.com/v1/messages", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, "POST", "https://api.openai.com/v1/chat/completions", bytes.NewReader(body))
 	if err != nil {
 		return "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("x-api-key", apiKey)
-	req.Header.Set("anthropic-version", "2023-06-01")
+	req.Header.Set("Authorization", "Bearer "+apiKey)
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -61,16 +60,18 @@ Return ONLY the message text, nothing else.`, c.PersonName, c.Title, c.Context, 
 	}
 
 	var result struct {
-		Content []struct {
-			Text string `json:"text"`
-		} `json:"content"`
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
 	}
 	if err := json.Unmarshal(respBody, &result); err != nil {
 		return "", err
 	}
-	if len(result.Content) == 0 {
+	if len(result.Choices) == 0 {
 		return "", fmt.Errorf("empty response")
 	}
 
-	return strings.TrimSpace(result.Content[0].Text), nil
+	return strings.TrimSpace(result.Choices[0].Message.Content), nil
 }

@@ -143,11 +143,11 @@ func (e *Extractor) ProcessBatch(ctx context.Context) error {
 	log.Printf("processing %d unprocessed messages", len(msgs))
 
 	grouped := groupMessagesByChat(msgs)
-	mutedChats, _ := e.db.GetMutedChatJIDs()
 	var extractionErr error
 
 	for chatJID, chatMsgs := range grouped {
-		if mutedChats[chatJID] {
+		isGroup := len(chatMsgs) > 0 && chatMsgs[0].IsGroup
+		if !e.db.ShouldProcessChat(chatJID, isGroup) {
 			ids := make([]string, len(chatMsgs))
 			for i, m := range chatMsgs {
 				ids[i] = m.ID
@@ -188,14 +188,24 @@ func (e *Extractor) ProcessBatch(ctx context.Context) error {
 				Status:      "open",
 				IsGroup:     chatMsgs[0].IsGroup,
 			}
+			if c.ChatName == "" {
+				c.ChatName = inferChatName(chatMsgs)
+			}
 			if ec.SourceQuote != "" {
 				for _, m := range chatMsgs {
 					if strings.Contains(m.Content, ec.SourceQuote) || strings.Contains(ec.SourceQuote, m.Content) {
 						c.MessageID = m.ID
 						c.SourceTime = m.Timestamp.Format("Jan 2, 3:04 PM")
+						if c.PersonName == "" && !m.IsFromMe && m.SenderName != "" {
+							c.PersonName = m.SenderName
+							c.PersonJID = m.SenderJID
+						}
 						break
 					}
 				}
+			}
+			if c.PersonName == "" {
+				c.PersonName, c.PersonJID = inferPersonName(chatMsgs, ec.Direction, ec.SourceQuote)
 			}
 			if c.SourceTime == "" && len(chatMsgs) > 0 {
 				c.SourceTime = chatMsgs[len(chatMsgs)-1].Timestamp.Format("Jan 2, 3:04 PM")
@@ -233,7 +243,7 @@ func (e *Extractor) ProcessBatch(ctx context.Context) error {
 
 func (e *Extractor) extractFromChat(ctx context.Context, apiKey string, msgs []*store.Message, openCommitments []*store.Commitment) (*extractionResult, error) {
 	prompt := buildExtractionPrompt(msgs, openCommitments)
-	response, err := callClaude(ctx, apiKey, prompt)
+	response, err := callOpenAI(ctx, apiKey, prompt)
 	if err != nil {
 		return nil, err
 	}
@@ -258,11 +268,11 @@ For each new commitment, return:
 - direction: "you_owe" if the user (messages marked [ME]) made the promise, "they_owe" if someone else did
 - source_quote: the exact message text that contains the commitment
 - due_hint: any mentioned deadline or timeframe, converted to a concrete date/time if possible (e.g. "tomorrow" → "May 30", "by EOD" → "today evening"). Empty string if none
-- person_name: the name of the other person involved
+- person_name: the name of the other person involved (REQUIRED — use the sender name shown before each message; for 1:1 chats use the contact name from non-[ME] messages)
 
 IMPORTANT — only extract REAL commitments. A commitment is someone explicitly stating they WILL do something, or agreeing to a request. Do NOT extract:
 - Questions ("can you...?", "would you mind...?") — these are requests, not commitments, unless answered with agreement
-- Offers or suggestions ("I could...", "maybe we should...") — only extract if they clearly commit to action
+- Offers or suggestions ("I could...", "maybe we should...", "let me see if...") — only extract if they clearly commit to action (e.g. "sure, I'll check" IS a commitment to check)
 - Greetings, small talk, reactions, or emotional messages
 - Status updates or announcements that don't involve a promise to act
 - Rhetorical statements or vague intentions ("we should catch up sometime")
@@ -319,6 +329,73 @@ func groupMessagesByChat(msgs []*store.Message) map[string][]*store.Message {
 		grouped[m.ChatJID] = append(grouped[m.ChatJID], m)
 	}
 	return grouped
+}
+
+func inferChatName(msgs []*store.Message) string {
+	for _, m := range msgs {
+		if m.ChatName != "" {
+			return m.ChatName
+		}
+	}
+	return ""
+}
+
+func inferPersonName(msgs []*store.Message, direction, sourceQuote string) (string, string) {
+	// Prefer the person tied to the commitment quote.
+	for _, m := range msgs {
+		if sourceQuote != "" && (strings.Contains(m.Content, sourceQuote) || strings.Contains(sourceQuote, m.Content)) {
+			if !m.IsFromMe && m.SenderName != "" {
+				return m.SenderName, m.SenderJID
+			}
+			if m.IsFromMe {
+				// Find the other party in this chat.
+				for _, other := range msgs {
+					if !other.IsFromMe && other.SenderName != "" {
+						return other.SenderName, other.SenderJID
+					}
+				}
+			}
+		}
+	}
+	// For "you owe", the other person is typically who asked or who you promised.
+	if direction == "you_owe" {
+		for _, m := range msgs {
+			if !m.IsFromMe && m.SenderName != "" {
+				return m.SenderName, m.SenderJID
+			}
+		}
+	}
+	for _, m := range msgs {
+		if m.IsFromMe && m.SenderName != "" {
+			continue
+		}
+		if !m.IsFromMe && m.SenderName != "" {
+			return m.SenderName, m.SenderJID
+		}
+	}
+	if name := inferChatName(msgs); name != "" {
+		return name, ""
+	}
+	if len(msgs) > 0 {
+		if phone := phoneFromJID(msgs[0].ChatJID); phone != "" {
+			return phone, msgs[0].ChatJID
+		}
+	}
+	return "", ""
+}
+
+func phoneFromJID(jid string) string {
+	user, _, ok := strings.Cut(jid, "@")
+	if !ok || user == "" {
+		return ""
+	}
+	if i := strings.Index(user, ":"); i > 0 {
+		user = user[:i]
+	}
+	if len(user) >= 8 {
+		return "+" + user
+	}
+	return user
 }
 
 func extractJSON(s string) string {

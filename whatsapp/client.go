@@ -68,7 +68,11 @@ func (c *Client) HasSession() bool {
 
 func (c *Client) IsConnected() bool {
 	c.mu.RLock()
-	defer c.mu.RUnlock()
+	client := c.wa
+	c.mu.RUnlock()
+	if client != nil {
+		return client.IsLoggedIn()
+	}
 	return c.connected
 }
 
@@ -109,14 +113,19 @@ func (c *Client) Connect(ctx context.Context) error {
 		}
 	} else {
 		if err := client.Connect(); err != nil {
-			return fmt.Errorf("connect: %w", err)
+			log.Printf("WhatsApp connect error: %v — retrying", err)
+			go c.reconnect(client)
+			<-ctx.Done()
+			client.Disconnect()
+			return nil
 		}
 	}
 
 	c.mu.Lock()
-	c.connected = true
+	c.connected = client.IsLoggedIn()
 	c.mu.Unlock()
 
+	c.onLinked()
 	c.startLoops(ctx)
 
 	<-ctx.Done()
@@ -158,6 +167,7 @@ func (c *Client) Login(ctx context.Context) (<-chan string, error) {
 				c.mu.Lock()
 				c.connected = true
 				c.mu.Unlock()
+				c.onLinked()
 				c.startLoops(c.appCtx)
 				return
 			}
@@ -178,7 +188,11 @@ func (c *Client) handleEvent(rawEvt interface{}) {
 	case *events.Connected:
 		log.Println("WhatsApp connected")
 		c.mu.Lock()
-		c.connected = true
+		if c.wa != nil {
+			c.connected = c.wa.IsLoggedIn()
+		} else {
+			c.connected = true
+		}
 		c.mu.Unlock()
 	case *events.Disconnected:
 		log.Println("WhatsApp disconnected")
@@ -230,22 +244,19 @@ func (c *Client) handleMessage(evt *events.Message) {
 	if evt.Info.Chat.Server == types.BroadcastServer {
 		return
 	}
-	if c.db.IsChatMuted(chatJID) {
-		return
-	}
 	senderJID := evt.Info.Sender.String()
 	isGroup := evt.Info.Chat.Server == types.GroupServer
+	if !c.db.ShouldProcessChat(chatJID, isGroup) {
+		return
+	}
 	isFromMe := evt.Info.IsFromMe
 
-	senderName := ""
+	senderName := c.resolveSenderName(evt.Info.Sender, evt.Info.PushName)
 	chatName := ""
-	if evt.Info.PushName != "" {
-		senderName = evt.Info.PushName
-	}
 	if isGroup {
 		chatName = c.getChatName(evt.Info.Chat)
 	} else if isFromMe {
-		chatName = c.db.GetChatDisplayName(chatJID)
+		chatName = c.resolveChatDisplayName(chatJID)
 	} else {
 		chatName = senderName
 	}
@@ -265,6 +276,54 @@ func (c *Client) handleMessage(evt *events.Message) {
 	if err := c.db.SaveMessage(msg); err != nil {
 		log.Printf("save message error: %v", err)
 	}
+}
+
+func (c *Client) resolveSenderName(sender types.JID, pushName string) string {
+	if pushName != "" {
+		return pushName
+	}
+	if sender.IsEmpty() {
+		return ""
+	}
+	return c.lookupContactName(sender)
+}
+
+func (c *Client) resolveChatDisplayName(chatJID string) string {
+	if name := c.db.GetChatDisplayName(chatJID); name != "" {
+		return name
+	}
+	if jid, err := types.ParseJID(chatJID); err == nil {
+		return c.lookupContactName(jid)
+	}
+	return ""
+}
+
+func (c *Client) lookupContactName(jid types.JID) string {
+	jid = jid.ToNonAD()
+	c.mu.RLock()
+	client := c.wa
+	c.mu.RUnlock()
+	if client != nil && client.Store != nil && client.Store.Contacts != nil {
+		info, err := client.Store.Contacts.GetContact(context.Background(), jid)
+		if err == nil && info.Found {
+			if info.FullName != "" {
+				return info.FullName
+			}
+			if info.FirstName != "" {
+				return info.FirstName
+			}
+			if info.PushName != "" {
+				return info.PushName
+			}
+			if info.BusinessName != "" {
+				return info.BusinessName
+			}
+		}
+	}
+	if jid.User != "" && jid.Server == types.DefaultUserServer {
+		return "+" + jid.User
+	}
+	return jid.User
 }
 
 func (c *Client) getChatName(jid types.JID) string {
@@ -289,12 +348,36 @@ func (c *Client) SendMessage(ctx context.Context, jid types.JID, text string) er
 	c.mu.RUnlock()
 
 	if client == nil {
-		return fmt.Errorf("not connected")
+		return fmt.Errorf("WhatsApp client not initialized — link your account in Settings")
+	}
+	if !client.IsLoggedIn() {
+		return fmt.Errorf("WhatsApp is not connected — wait for the green Connected status, or log out and scan the QR code again")
 	}
 
-	_, err := client.SendMessage(ctx, jid, &waE2E.Message{
-		Conversation: &text,
-	})
+	jid = jid.ToNonAD()
+	msg := &waE2E.Message{Conversation: &text}
+
+	_, err := client.SendMessage(ctx, jid, msg)
+	if err == nil {
+		return nil
+	}
+
+	// Retry with alternate JID format (LID ↔ phone number) when mapping exists.
+	if jid.Server == types.HiddenUserServer && client.Store != nil && client.Store.LIDs != nil {
+		if pn, pnErr := client.Store.LIDs.GetPNForLID(ctx, jid); pnErr == nil && !pn.IsEmpty() {
+			if _, retryErr := client.SendMessage(ctx, pn.ToNonAD(), msg); retryErr == nil {
+				return nil
+			}
+		}
+	}
+	if jid.Server == types.DefaultUserServer && client.Store != nil && client.Store.LIDs != nil {
+		if lid, lidErr := client.Store.LIDs.GetLIDForPN(ctx, jid); lidErr == nil && !lid.IsEmpty() {
+			if _, retryErr := client.SendMessage(ctx, lid.ToNonAD(), msg); retryErr == nil {
+				return nil
+			}
+		}
+	}
+
 	return err
 }
 
@@ -361,8 +444,30 @@ func (c *Client) startLoops(ctx context.Context) {
 	}
 	c.loopsStarted = true
 	c.mu.Unlock()
+	go c.backfillMissingNames(ctx)
 	go c.extractor.StartProcessingLoop(ctx)
 	go c.reminderLoop(ctx)
+}
+
+func (c *Client) backfillMissingNames(ctx context.Context) {
+	jids, err := c.db.GetChatJIDsNeedingNames()
+	if err != nil {
+		log.Printf("backfill names: %v", err)
+		return
+	}
+	for _, chatJID := range jids {
+		name := c.resolveChatDisplayName(chatJID)
+		if name == "" {
+			if jid, err := types.ParseJID(chatJID); err == nil {
+				name = c.lookupContactName(jid)
+			}
+		}
+		if name != "" {
+			if err := c.db.ApplyChatDisplayName(chatJID, name); err != nil {
+				log.Printf("backfill name for %s: %v", chatJID, err)
+			}
+		}
+	}
 }
 
 func (c *Client) getContainer() (*sqlstore.Container, error) {
@@ -437,12 +542,30 @@ func (c *Client) Logout() error {
 		c.wa = nil
 	}
 	c.connected = false
+	c.container = nil
+
+	if err := c.db.MarkAllUnprocessedProcessed(); err != nil {
+		log.Printf("logout: clear message queue: %v", err)
+	}
+	if err := c.db.SetSetting("pending_fresh_scan", "true"); err != nil {
+		log.Printf("logout: set fresh scan flag: %v", err)
+	}
 
 	dbPath := filepath.Join(c.dataDir, "whatsmeow.db")
 	os.Remove(dbPath)
 	os.Remove(dbPath + "-wal")
 	os.Remove(dbPath + "-shm")
 	return nil
+}
+
+func (c *Client) onLinked() {
+	if c.db.GetSetting("pending_fresh_scan") != "true" {
+		return
+	}
+	if err := c.db.BeginFreshScan(); err != nil {
+		log.Printf("link: begin fresh scan: %v", err)
+	}
+	_ = c.db.SetSetting("pending_fresh_scan", "")
 }
 
 func (c *Client) handleHistorySync(evt *events.HistorySync) {
@@ -461,10 +584,10 @@ func (c *Client) handleHistorySync(evt *events.HistorySync) {
 		if chatJID == "" || chatJID == "status@broadcast" {
 			continue
 		}
-		if c.db.IsChatMuted(chatJID) {
+		isGroup := strings.HasSuffix(chatJID, "@g.us")
+		if !c.db.ShouldProcessChat(chatJID, isGroup) {
 			continue
 		}
-		isGroup := strings.HasSuffix(chatJID, "@g.us")
 		chatName := conv.GetDisplayName()
 		if chatName == "" {
 			chatName = conv.GetName()
@@ -490,11 +613,15 @@ func (c *Client) handleHistorySync(evt *events.HistorySync) {
 				continue
 			}
 			msgTime := time.Unix(int64(ts), 0)
-			if msgTime.Before(time.Now().AddDate(0, 0, -3)) {
+			scanAfter := c.db.GetScanMessagesAfter()
+			if !scanAfter.IsZero() {
+				if msgTime.Before(scanAfter) {
+					continue
+				}
+			} else if msgTime.Before(time.Now().AddDate(0, 0, -3)) {
 				continue
 			}
 
-			senderName := webMsg.GetPushName()
 			isFromMe := key.GetFromMe()
 			senderJID := key.GetParticipant()
 			if senderJID == "" && !isGroup {
@@ -507,9 +634,18 @@ func (c *Client) handleHistorySync(evt *events.HistorySync) {
 					senderJID = chatJID
 				}
 			}
+			var senderJIDParsed types.JID
+			if parsed, err := types.ParseJID(senderJID); err == nil {
+				senderJIDParsed = parsed
+			}
+			senderName := c.resolveSenderName(senderJIDParsed, webMsg.GetPushName())
 
 			if chatName == "" && !isGroup && !isFromMe {
 				chatName = senderName
+			} else if chatName == "" && !isGroup && isFromMe {
+				if parsed, err := types.ParseJID(chatJID); err == nil {
+					chatName = c.resolveChatDisplayName(parsed.String())
+				}
 			}
 
 			msg := &store.Message{

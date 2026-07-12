@@ -58,7 +58,11 @@ func main() {
 	}()
 
 	if db.GetAPIKey() != "" && wa.HasSession() {
-		go wa.Connect(ctx)
+		go func() {
+			if err := wa.Connect(ctx); err != nil {
+				log.Printf("WhatsApp connect exited: %v", err)
+			}
+		}()
 	}
 
 	hasHostsEntry := ensureHostsEntry()

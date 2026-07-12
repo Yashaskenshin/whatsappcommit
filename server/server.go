@@ -133,6 +133,12 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/commitments/auto-resolved", s.requireAuth(s.handleAutoResolved))
 	s.mux.HandleFunc("/api/chats/mute", s.requireAuth(s.handleToggleChatMute))
 	s.mux.HandleFunc("/api/chats/muted", s.requireAuth(s.handleMutedChats))
+	s.mux.HandleFunc("/api/chats/mute-all-groups", s.requireAuth(s.handleMuteAllGroups))
+	s.mux.HandleFunc("/api/chats/track", s.requireAuth(s.handleToggleChatTrack))
+	s.mux.HandleFunc("/api/chats/tracked", s.requireAuth(s.handleTrackedChats))
+	s.mux.HandleFunc("/api/chats/known", s.requireAuth(s.handleKnownChats))
+	s.mux.HandleFunc("/api/settings/filter", s.requireAuth(s.handleExtractionFilter))
+	s.mux.HandleFunc("/api/messages/fresh-scan", s.requireAuth(s.handleFreshScan))
 	s.mux.HandleFunc("/api/commitments/remind", s.requireAuth(s.handleSetReminder))
 	s.mux.HandleFunc("/api/local-ip", s.requireAuth(s.handleLocalIP))
 	s.mux.HandleFunc("/api/user-name", s.requireAuth(s.handleUserName))
@@ -343,11 +349,10 @@ func (s *Server) handleValidateKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	req, _ := http.NewRequestWithContext(r.Context(), "POST", "https://api.anthropic.com/v1/messages",
-		bytes.NewReader([]byte(`{"model":"claude-sonnet-4-20250514","max_tokens":1,"messages":[{"role":"user","content":"hi"}]}`)))
+	req, _ := http.NewRequestWithContext(r.Context(), "POST", "https://api.openai.com/v1/chat/completions",
+		bytes.NewReader([]byte(`{"model":"gpt-4o","max_tokens":1,"messages":[{"role":"user","content":"hi"}]}`)))
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("x-api-key", body.APIKey)
-	req.Header.Set("anthropic-version", "2023-06-01")
+	req.Header.Set("Authorization", "Bearer "+body.APIKey)
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -583,6 +588,116 @@ func (s *Server) handleMutedChats(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, muted)
 }
 
+func (s *Server) handleMuteAllGroups(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "POST" {
+		http.Error(w, "method not allowed", 405)
+		return
+	}
+	n, err := s.db.MuteAllKnownGroups()
+	if err != nil {
+		http.Error(w, "failed", 500)
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "muted_count": n})
+}
+
+func (s *Server) handleToggleChatTrack(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "POST" {
+		http.Error(w, "method not allowed", 405)
+		return
+	}
+	var body struct {
+		ChatJID  string `json:"chat_jid"`
+		ChatName string `json:"chat_name"`
+		IsGroup  bool   `json:"is_group"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		http.Error(w, "bad request", 400)
+		return
+	}
+	tracked, err := s.db.ToggleTrackedChat(body.ChatJID, body.ChatName, body.IsGroup)
+	if err != nil {
+		http.Error(w, "failed", 500)
+		return
+	}
+	writeJSON(w, map[string]any{"tracked": tracked})
+}
+
+func (s *Server) handleTrackedChats(w http.ResponseWriter, r *http.Request) {
+	list, err := s.db.ListTrackedChats()
+	if err != nil {
+		http.Error(w, "failed", 500)
+		return
+	}
+	if list == nil {
+		list = []*store.TrackedChat{}
+	}
+	writeJSON(w, list)
+}
+
+func (s *Server) handleKnownChats(w http.ResponseWriter, r *http.Request) {
+	list, err := s.db.ListKnownChats(80)
+	if err != nil {
+		http.Error(w, "failed", 500)
+		return
+	}
+	if list == nil {
+		list = []*store.KnownChat{}
+	}
+	writeJSON(w, list)
+}
+
+func (s *Server) handleFreshScan(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "POST" {
+		http.Error(w, "method not allowed", 405)
+		return
+	}
+	if err := s.db.BeginFreshScan(); err != nil {
+		http.Error(w, "failed", 500)
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "message": "Queue cleared — only new messages will be scanned."})
+}
+
+func (s *Server) handleExtractionFilter(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case "GET":
+		tracked, _ := s.db.ListTrackedChats()
+		if tracked == nil {
+			tracked = []*store.TrackedChat{}
+		}
+		writeJSON(w, map[string]any{
+			"mode":         s.db.GetExtractionFilter(),
+			"include_dms":  s.db.GetAllowlistIncludeDMs(),
+			"tracked":      tracked,
+		})
+	case "POST":
+		var body struct {
+			Mode        string `json:"mode"`
+			IncludeDMs  *bool  `json:"include_dms"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, "bad request", 400)
+			return
+		}
+		if body.Mode != "" {
+			if err := s.db.SetExtractionFilter(body.Mode); err != nil {
+				http.Error(w, "failed", 500)
+				return
+			}
+		}
+		if body.IncludeDMs != nil {
+			if err := s.db.SetAllowlistIncludeDMs(*body.IncludeDMs); err != nil {
+				http.Error(w, "failed", 500)
+				return
+			}
+		}
+		writeJSON(w, map[string]any{"ok": true})
+	default:
+		http.Error(w, "method not allowed", 405)
+	}
+}
+
 func (s *Server) handleSetReminder(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "POST" {
 		http.Error(w, "method not allowed", 405)
@@ -694,9 +809,15 @@ func (s *Server) handleReply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !s.wa.IsConnected() {
+		log.Printf("send message blocked: WhatsApp not connected (jid=%s)", body.ChatJID)
+		http.Error(w, "WhatsApp is not connected — wait for Connected status or re-link in Settings", 503)
+		return
+	}
+
 	if err := s.wa.SendMessage(r.Context(), jid, body.Message); err != nil {
-		log.Printf("send message error: %v", err)
-		http.Error(w, "failed to send", 500)
+		log.Printf("send message error (jid=%s): %v", body.ChatJID, err)
+		http.Error(w, err.Error(), 500)
 		return
 	}
 	writeJSON(w, map[string]any{"ok": true})

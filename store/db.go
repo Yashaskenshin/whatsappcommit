@@ -116,7 +116,16 @@ func (db *DB) migrate() error {
 		)`)
 	}
 
-	db.setSchemaVersion(2)
+	if version < 3 {
+		db.conn.Exec(`CREATE TABLE IF NOT EXISTS tracked_chats (
+			chat_jid   TEXT PRIMARY KEY,
+			chat_name  TEXT NOT NULL DEFAULT '',
+			is_group   INTEGER NOT NULL DEFAULT 0,
+			created_at INTEGER NOT NULL DEFAULT 0
+		)`)
+	}
+
+	db.setSchemaVersion(3)
 	return nil
 }
 

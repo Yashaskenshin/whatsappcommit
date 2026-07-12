@@ -1090,6 +1090,24 @@
             opacity: 0.7;
             color: var(--ink-secondary);
         }
+        .track-btn.group-fav-btn {
+            width: 28px;
+            height: 28px;
+            padding: 0;
+            border: none;
+            background: transparent;
+            color: var(--ink-faint);
+            cursor: pointer;
+            border-radius: 6px;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+        }
+        .track-btn.group-fav-btn:hover { color: var(--accent); background: var(--surface-sunken); }
+        .track-btn.group-fav-btn.active { color: var(--accent); }
+        .track-btn.group-fav-btn svg { width: 14px; height: 14px; }
+
         .mute-btn.group-fav-btn.active {
             opacity: 1;
             color: var(--danger);
@@ -1922,12 +1940,45 @@
             <div class="settings-group">
                 <div class="settings-group-title">API Key</div>
                 <div class="settings-row" style="flex-direction: column; align-items: flex-start; gap: 8px;">
-                    <span class="settings-row-label">Update your Anthropic API key</span>
+                    <span class="settings-row-label">Update your OpenAI API key</span>
                     <div style="display: flex; gap: 6px; align-items: center; width: 100%;">
-                        <input type="password" id="settings-api-key" placeholder="sk-ant-..." style="font-size: 13px; padding: 5px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface-sunken); color: var(--ink); font-family: inherit; flex: 1;" />
+                        <input type="password" id="settings-api-key" placeholder="sk-..." style="font-size: 13px; padding: 5px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface-sunken); color: var(--ink); font-family: inherit; flex: 1;" />
                         <button class="topbar-btn" id="settings-api-key-btn" onclick="updateApiKey()" style="padding: 5px 10px; white-space: nowrap;">Update</button>
                     </div>
                     <div id="api-key-msg" style="font-size: 11px; display: none;"></div>
+                </div>
+            </div>
+            <div class="settings-group">
+                <div class="settings-group-title">Which chats to scan</div>
+                <div class="settings-row" style="flex-direction: column; align-items: stretch; gap: 10px;">
+                    <span class="settings-row-label">Skip noisy groups or focus on a few</span>
+                    <select id="filter-mode" onchange="saveExtractionFilter()" style="font-size: 13px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface-sunken); color: var(--ink); font-family: inherit; width: 100%;">
+                        <option value="all">All chats (except paused)</option>
+                        <option value="dms_only">Direct messages only — skip all groups</option>
+                        <option value="allowlist">Only selected chats</option>
+                    </select>
+                    <label id="filter-include-dms-wrap" style="display: none; font-size: 12px; color: var(--ink-secondary); cursor: pointer;">
+                        <input type="checkbox" id="filter-include-dms" onchange="saveExtractionFilter()" checked style="margin-right: 6px;" />
+                        Also scan 1:1 direct messages
+                    </label>
+                    <div style="font-size: 11px; color: var(--ink-tertiary); line-height: 1.5;">
+                        <strong>Easiest:</strong> choose &quot;Only selected chats&quot;, then click <strong>Focus</strong> on the groups you want below.<br>
+                        Or pause groups one by one with <strong>Pause</strong> / <strong>Resume</strong> in the list below (or on the dashboard).
+                    </div>
+                    <button class="topbar-btn" type="button" onclick="muteAllGroups()" style="font-size: 12px; align-self: flex-start;">Pause all groups at once</button>
+                    <button class="topbar-btn" type="button" onclick="freshScan()" style="font-size: 12px; align-self: flex-start;">Clear old message queue</button>
+                    <div id="filter-msg" style="font-size: 11px; display: none;"></div>
+                </div>
+                <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 10px 0 6px;">
+                    <span class="settings-row-label" style="margin: 0;">Pick groups to scan</span>
+                    <select id="known-chats-filter" onchange="loadKnownChatsForSettings()" style="font-size: 11px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface-sunken); color: var(--ink); font-family: inherit;">
+                        <option value="groups">Groups only</option>
+                        <option value="paused">Paused only</option>
+                        <option value="all">All chats</option>
+                    </select>
+                </div>
+                <div id="known-chats-panel" style="max-height: 280px; overflow-y: auto; border: 1px solid var(--line); border-radius: 8px; padding: 4px 0;">
+                    <div style="padding: 12px; font-size: 12px; color: var(--ink-faint);">Loading chats…</div>
                 </div>
             </div>
             <div class="settings-group">
@@ -1994,6 +2045,8 @@
         let allGroups = [];
         let favChats = {};
         let mutedChats = {};
+        let trackedChats = {};
+        let extractionFilterMode = 'all';
         let isSearching = false;
 
         // ── API helpers ──
@@ -2291,14 +2344,16 @@
                     updateStats(stats);
                     renderFavoritesView(favView);
                 } else {
-                    const [groups, stats, favView, muted] = await Promise.all([
+                    const [groups, stats, favView, muted, filter] = await Promise.all([
                         api('/api/commitments/grouped?status=' + (currentTab === 'resolved' ? 'resolved' : 'open')),
                         api('/api/commitments/stats'),
                         api('/api/favorites'),
-                        api('/api/chats/muted')
+                        api('/api/chats/muted'),
+                        api('/api/settings/filter')
                     ]);
                     favChats = favView.fav_chats || {};
                     mutedChats = muted || {};
+                    applyFilterSettings(filter);
                     allGroups = groups;
                     updateStats(stats);
                     renderGroups(groups);
@@ -2361,6 +2416,10 @@
 
         function showReply(commitmentId, chatJID) {
             const area = document.getElementById('reply-' + commitmentId);
+            if (!area) {
+                console.error('reply area not found for', commitmentId);
+                return;
+            }
             if (area.classList.contains('hidden')) {
                 area.classList.remove('hidden');
                 area.innerHTML = `<div class="reply-input-row">
@@ -2403,6 +2462,11 @@
                 btn.textContent = 'Send';
                 textarea.disabled = false;
                 textarea.style.borderColor = 'var(--danger)';
+                const errText = (e && e.message) ? e.message : 'Failed to send message';
+                const errEl = document.createElement('div');
+                errEl.style.cssText = 'font-size:11px;color:var(--danger);margin-top:6px;line-height:1.4';
+                errEl.textContent = errText;
+                textarea.parentElement.appendChild(errEl);
             }
         }
 
@@ -2461,6 +2525,169 @@
                 loadDashboard();
             } catch (e) {
                 console.error('chat mute error:', e);
+            }
+        }
+
+        function applyFilterSettings(filter) {
+            if (!filter) return;
+            extractionFilterMode = filter.mode || 'all';
+            trackedChats = {};
+            (filter.tracked || []).forEach(t => { trackedChats[t.chat_jid] = true; });
+        }
+
+        async function toggleChatTrack(chatJID, chatName, isGroup) {
+            try {
+                const res = await api('/api/chats/track', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({chat_jid: chatJID, chat_name: chatName, is_group: !!isGroup})
+                });
+                if (res.tracked) trackedChats[chatJID] = true;
+                else delete trackedChats[chatJID];
+                broadcastChange();
+                loadDashboard();
+            } catch (e) {
+                console.error('chat track error:', e);
+            }
+        }
+
+        async function saveExtractionFilter() {
+            const mode = document.getElementById('filter-mode').value;
+            const includeDms = document.getElementById('filter-include-dms').checked;
+            try {
+                await api('/api/settings/filter', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({mode, include_dms: includeDms})
+                });
+                extractionFilterMode = mode;
+                const msg = document.getElementById('filter-msg');
+                msg.style.display = 'block';
+                msg.style.color = 'var(--accent)';
+                msg.textContent = 'Saved — new messages will follow this rule.';
+                setTimeout(() => { msg.style.display = 'none'; }, 3000);
+                updateFilterModeUI();
+                loadKnownChatsForSettings();
+                broadcastChange();
+            } catch (e) {
+                console.error('filter save error:', e);
+            }
+        }
+
+        function updateFilterModeUI() {
+            const modeEl = document.getElementById('filter-mode');
+            if (!modeEl) return;
+            const mode = modeEl.value;
+            const dmsWrap = document.getElementById('filter-include-dms-wrap');
+            if (dmsWrap) dmsWrap.style.display = mode === 'allowlist' ? 'block' : 'none';
+        }
+
+        async function loadKnownChatsForSettings() {
+            const panel = document.getElementById('known-chats-panel');
+            if (!panel) return;
+            const filterEl = document.getElementById('known-chats-filter');
+            const filter = filterEl ? filterEl.value : 'groups';
+            const allowlist = extractionFilterMode === 'allowlist';
+            try {
+                const chats = await api('/api/chats/known');
+                let filtered = chats;
+                if (filter === 'groups') filtered = chats.filter(c => c.is_group);
+                else if (filter === 'paused') filtered = chats.filter(c => c.muted);
+                if (!filtered.length) {
+                    const hint = filter === 'paused'
+                        ? 'No paused chats — use &quot;Pause all groups&quot; or pause individual chats below.'
+                        : 'No chats yet — send a message in a group you want to track, then open Settings again.';
+                    panel.innerHTML = `<div style="padding: 12px; font-size: 12px; color: var(--ink-faint);">${hint}</div>`;
+                    return;
+                }
+                panel.innerHTML = filtered.map(c => {
+                    const label = esc(c.chat_name) + (c.is_group ? ' <span style="color:var(--ink-faint)">(group)</span>' : '');
+                    const pauseBtn = c.muted
+                        ? `<button class="topbar-btn" style="font-size:10px;padding:2px 8px;color:var(--accent)" onclick="toggleKnownMute('${escAttr(c.chat_jid)}','${escAttr(c.chat_name)}',false)">Resume</button>`
+                        : `<button class="topbar-btn" style="font-size:10px;padding:2px 8px" onclick="toggleKnownMute('${escAttr(c.chat_jid)}','${escAttr(c.chat_name)}',true)">Pause</button>`;
+                    const focusBtn = allowlist
+                        ? (c.tracked
+                            ? `<button class="topbar-btn" style="font-size:10px;padding:2px 8px" onclick="toggleKnownTrack('${escAttr(c.chat_jid)}','${escAttr(c.chat_name)}',${c.is_group},false)">Unfocus</button>`
+                            : `<button class="topbar-btn" style="font-size:10px;padding:2px 8px" onclick="toggleKnownTrack('${escAttr(c.chat_jid)}','${escAttr(c.chat_name)}',${c.is_group},true)">Focus</button>`)
+                        : '';
+                    const status = c.muted ? '<span style="color:var(--danger);font-size:10px;margin-right:6px">paused</span>' : '';
+                    return `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 12px;font-size:12px;border-bottom:1px solid var(--line);"><span>${status}${label}</span><span style="display:flex;gap:4px;flex-shrink:0">${focusBtn}${pauseBtn}</span></div>`;
+                }).join('');
+            } catch (e) {
+                panel.innerHTML = '<div style="padding:12px;font-size:12px;color:var(--danger)">Could not load chats</div>';
+            }
+        }
+
+        async function toggleKnownMute(jid, name, pause) {
+            const res = await api('/api/chats/mute', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({chat_jid: jid, chat_name: name})
+            });
+            if (res.muted) mutedChats[jid] = true;
+            else delete mutedChats[jid];
+            loadKnownChatsForSettings();
+            broadcastChange();
+            loadDashboard();
+        }
+
+        async function toggleKnownTrack(jid, name, isGroup, track) {
+            await api('/api/chats/track', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({chat_jid: jid, chat_name: name, is_group: isGroup})
+            });
+            if (track) trackedChats[jid] = true;
+            else delete trackedChats[jid];
+            loadKnownChatsForSettings();
+            broadcastChange();
+            loadDashboard();
+        }
+
+        async function freshScan() {
+            if (!confirm('Skip all queued old messages and only scan new ones from now? Existing commitments stay on the dashboard.')) return;
+            try {
+                const res = await api('/api/messages/fresh-scan', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'});
+                const msg = document.getElementById('filter-msg');
+                msg.style.display = 'block';
+                msg.style.color = 'var(--accent)';
+                msg.textContent = res.message || 'Queue cleared.';
+                loadDashboard();
+            } catch (e) {
+                alert('Error: ' + e.message);
+            }
+        }
+
+        async function muteAllGroups() {
+            if (!confirm('Pause scanning for every group Commit has seen? You can still scan direct messages.')) return;
+            try {
+                const res = await api('/api/chats/mute-all-groups', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'});
+                const msg = document.getElementById('filter-msg');
+                msg.style.display = 'block';
+                msg.style.color = 'var(--accent)';
+                msg.textContent = 'Paused ' + res.muted_count + ' group(s). Use the list below — filter &quot;Paused only&quot; — and click Resume on groups you want.';
+                const filterEl = document.getElementById('known-chats-filter');
+                if (filterEl) filterEl.value = 'paused';
+                loadKnownChatsForSettings();
+                broadcastChange();
+                loadDashboard();
+            } catch (e) {
+                console.error('mute all groups:', e);
+            }
+        }
+
+        async function loadFilterSettings() {
+            try {
+                const filter = await api('/api/settings/filter');
+                const modeEl = document.getElementById('filter-mode');
+                if (modeEl) modeEl.value = filter.mode || 'all';
+                const dmsEl = document.getElementById('filter-include-dms');
+                if (dmsEl) dmsEl.checked = filter.include_dms !== false;
+                applyFilterSettings(filter);
+                updateFilterModeUI();
+                loadKnownChatsForSettings();
+            } catch (e) {
+                console.error('load filter:', e);
             }
         }
 
@@ -2660,6 +2887,8 @@
                 btn.disabled = false;
                 btn.textContent = 'Send';
                 textarea.disabled = false;
+                const errText = (e && e.message) ? e.message : 'Failed to send nudge';
+                area.innerHTML = `<div style="padding:10px 0;color:var(--danger);font-size:12px;line-height:1.4">${esc(errText)}</div>`;
             }
         }
 
@@ -2683,6 +2912,9 @@
                 const chatStarClass = chatFav ? 'active' : '';
                 const chatMuted = mutedChats[group.chat_jid] || false;
                 const muteClass = chatMuted ? 'active' : '';
+                const chatTracked = trackedChats[group.chat_jid] || false;
+                const trackClass = chatTracked ? 'active' : '';
+                const showTrack = extractionFilterMode === 'allowlist';
 
                 let metaText = group.is_group ? 'group &middot; ' : '';
                 if (isSearching) {
@@ -2700,7 +2932,8 @@
                             <div class="group-avatar"${avatarStyle}>${getInitials(group.name)}</div>
                             <span class="group-name">${esc(group.name)}</span>
                             <button class="favorite-btn group-fav-btn ${chatStarClass}" onclick="event.stopPropagation();toggleChatFavorite('${escAttr(group.chat_jid)}','${escAttr(group.name)}',${group.is_group})"><svg viewBox="0 0 24 24" fill="${chatStarFill}" stroke="currentColor" stroke-width="1.5"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg></button>
-                            <button class="mute-btn group-fav-btn ${muteClass}" onclick="event.stopPropagation();toggleChatMute('${escAttr(group.chat_jid)}','${escAttr(group.name)}')" title="${chatMuted ? 'Resume' : 'Pause'}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="9" y1="7" x2="9" y2="17"/><line x1="15" y1="7" x2="15" y2="17"/></svg></button>
+                            ${showTrack ? `<button class="track-btn group-fav-btn ${trackClass}" onclick="event.stopPropagation();toggleChatTrack('${escAttr(group.chat_jid)}','${escAttr(group.name)}',${group.is_group})" title="${chatTracked ? 'Remove from focus list' : 'Always scan this chat'}"><svg viewBox="0 0 24 24" fill="${chatTracked ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/></svg></button>` : ''}
+                            <button class="mute-btn group-fav-btn ${muteClass}" onclick="event.stopPropagation();toggleChatMute('${escAttr(group.chat_jid)}','${escAttr(group.name)}')" title="${chatMuted ? 'Resume scanning' : 'Pause scanning'}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="9" y1="7" x2="9" y2="17"/><line x1="15" y1="7" x2="15" y2="17"/></svg></button>
                             <span class="group-meta">${metaText}</span>
                         </div>
                         <div class="group-header-right">
@@ -2732,6 +2965,7 @@
                         <div class="commitment-top">
                             <div class="commitment-body">
                                 <div class="commitment-title"${titleStyle}>${esc(c.title)}</div>
+                                ${!isResolved && c.person_name && (group.is_group || !group.name) ? `<div class="commitment-context" style="margin-top:2px;font-size:12px;color:var(--ink-secondary)">${group.is_group ? 'with ' : ''}${esc(c.person_name)}</div>` : ''}
                                 ${!isResolved && c.context ? `<div class="commitment-context">${esc(c.context)}</div>` : ''}
                                 ${!isResolved && c.source_quote ? `<div class="commitment-source">${chatSvg}<div class="source-text"><span class="source-quote">"${esc(c.source_quote)}"</span>${c.source_time ? `<span class="source-time">${esc(c.source_time)}</span>` : ''}</div></div>` : ''}
                                 <div class="commitment-meta">
@@ -3117,6 +3351,8 @@
         // ── Settings ──
         function openSettings() {
             document.getElementById('settings-overlay').classList.add('active');
+            loadFilterSettings();
+            loadKnownChatsForSettings();
             const nameInput = document.getElementById('settings-name');
             if (nameInput) nameInput.value = userName;
             const el = document.getElementById('local-ip-code');

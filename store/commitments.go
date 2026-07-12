@@ -299,8 +299,12 @@ func groupCommitments(commitments []*Commitment) []*CommitmentGroup {
 		}
 		g, ok := groupMap[key]
 		if !ok {
+			displayName := c.ChatName
+			if displayName == "" {
+				displayName = c.PersonName
+			}
 			g = &CommitmentGroup{
-				Name:    c.ChatName,
+				Name:    displayName,
 				ChatJID: c.ChatJID,
 				IsGroup: c.IsGroup,
 			}
