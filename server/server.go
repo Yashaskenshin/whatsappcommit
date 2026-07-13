@@ -24,7 +24,7 @@ import (
 	waTypes "go.mau.fi/whatsmeow/types"
 )
 
-const AppVersion = "1.2.0"
+const AppVersion = "1.3.0"
 
 //go:embed static
 var staticFS embed.FS
@@ -140,6 +140,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/settings/filter", s.requireAuth(s.handleExtractionFilter))
 	s.mux.HandleFunc("/api/messages/fresh-scan", s.requireAuth(s.handleFreshScan))
 	s.mux.HandleFunc("/api/commitments/remind", s.requireAuth(s.handleSetReminder))
+	s.mux.HandleFunc("/api/commitments/snooze", s.requireAuth(s.handleSnoozeCommitment))
+	s.mux.HandleFunc("/api/act-on-today", s.requireAuth(s.handleActOnToday))
 	s.mux.HandleFunc("/api/local-ip", s.requireAuth(s.handleLocalIP))
 	s.mux.HandleFunc("/api/user-name", s.requireAuth(s.handleUserName))
 	s.mux.HandleFunc("/api/setup/validate", s.requireAuth(s.handleValidateKey))
@@ -458,12 +460,63 @@ func (s *Server) handleLoginQR(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (s *Server) enrichCommitment(c *store.Commitment) {
+	if s.wa == nil {
+		return
+	}
+	label := s.wa.ResolveChatLabel(c.ChatJID, c.PersonName, c.ChatName, c.SourceQuote, c.IsGroup)
+	if store.IsInvalidDisplayName(c.PersonName) || store.IsOpaqueName(c.PersonName, c.ChatJID) {
+		c.PersonName = label
+	}
+	if store.IsInvalidDisplayName(c.ChatName) || store.IsOpaqueName(c.ChatName, c.ChatJID) {
+		c.ChatName = label
+	}
+}
+
+func (s *Server) enrichCommitments(items []*store.Commitment) {
+	for _, c := range items {
+		s.enrichCommitment(c)
+	}
+}
+
+func (s *Server) enrichGroups(groups []*store.CommitmentGroup) {
+	if s.wa == nil {
+		return
+	}
+	for _, g := range groups {
+		if len(g.Commitments) > 0 {
+			s.enrichCommitment(g.Commitments[0])
+		}
+		label := g.Name
+		if len(g.Commitments) > 0 {
+			c := g.Commitments[0]
+			label = s.wa.ResolveChatLabel(g.ChatJID, c.PersonName, c.ChatName, c.SourceQuote, g.IsGroup)
+		} else if s.wa != nil && store.IsOpaqueName(g.Name, g.ChatJID) {
+			label = s.wa.ResolveChatLabel(g.ChatJID, "", g.Name, "", g.IsGroup)
+		}
+		g.Name = label
+		for _, c := range g.Commitments {
+			s.enrichCommitment(c)
+		}
+	}
+}
+
 func (s *Server) handleCommitments(w http.ResponseWriter, r *http.Request) {
 	status := r.URL.Query().Get("status")
 	if status == "" {
 		status = "open"
 	}
-	commitments, err := s.db.GetCommitments(status)
+	source := r.URL.Query().Get("source")
+	var (
+		commitments []*store.Commitment
+		err         error
+	)
+	switch source {
+	case "inbox":
+		commitments, err = s.db.GetInboxCommitments(status)
+	default:
+		commitments, err = s.db.GetCommitments(status)
+	}
 	if err != nil {
 		http.Error(w, "failed to get commitments", 500)
 		return
@@ -471,6 +524,7 @@ func (s *Server) handleCommitments(w http.ResponseWriter, r *http.Request) {
 	if commitments == nil {
 		commitments = []*store.Commitment{}
 	}
+	s.enrichCommitments(commitments)
 	writeJSON(w, commitments)
 }
 
@@ -479,7 +533,20 @@ func (s *Server) handleCommitmentsGrouped(w http.ResponseWriter, r *http.Request
 	if status == "" {
 		status = "open"
 	}
-	groups, err := s.db.GetCommitmentsGrouped(status)
+	source := r.URL.Query().Get("source")
+	var (
+		groups []*store.CommitmentGroup
+		err    error
+	)
+	if source == "inbox" {
+		items, e := s.db.GetInboxCommitments(status)
+		err = e
+		if err == nil {
+			groups = store.GroupCommitments(items)
+		}
+	} else {
+		groups, err = s.db.GetCommitmentsGrouped(status)
+	}
 	if err != nil {
 		http.Error(w, "failed to get commitments", 500)
 		return
@@ -487,6 +554,7 @@ func (s *Server) handleCommitmentsGrouped(w http.ResponseWriter, r *http.Request
 	if groups == nil {
 		groups = []*store.CommitmentGroup{}
 	}
+	s.enrichGroups(groups)
 	writeJSON(w, groups)
 }
 
@@ -504,6 +572,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	if results == nil {
 		results = []*store.Commitment{}
 	}
+	s.enrichCommitments(results)
 	writeJSON(w, results)
 }
 
@@ -737,6 +806,43 @@ func (s *Server) handleSetReminder(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"ok": true})
 }
 
+func (s *Server) handleSnoozeCommitment(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "POST" {
+		http.Error(w, "method not allowed", 405)
+		return
+	}
+	var body struct {
+		ID   string `json:"id"`
+		Days int    `json:"days"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		http.Error(w, "bad request", 400)
+		return
+	}
+	if body.ID == "" {
+		http.Error(w, "id required", 400)
+		return
+	}
+	if err := s.db.SnoozeCommitment(body.ID, body.Days); err != nil {
+		http.Error(w, "snooze failed", 500)
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true})
+}
+
+func (s *Server) handleActOnToday(w http.ResponseWriter, r *http.Request) {
+	items, err := s.db.GetActOnToday(5)
+	if err != nil {
+		http.Error(w, "failed", 500)
+		return
+	}
+	if items == nil {
+		items = []*store.Commitment{}
+	}
+	s.enrichCommitments(items)
+	writeJSON(w, items)
+}
+
 func (s *Server) handleLocalIP(w http.ResponseWriter, r *http.Request) {
 	ip := "127.0.0.1"
 	ifaces, err := net.Interfaces()
@@ -887,6 +993,7 @@ func (s *Server) handleFollowUps(w http.ResponseWriter, r *http.Request) {
 	if followUps == nil {
 		followUps = []*store.Commitment{}
 	}
+	s.enrichCommitments(followUps)
 	writeJSON(w, followUps)
 }
 

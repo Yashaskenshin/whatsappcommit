@@ -512,6 +512,37 @@
             color: var(--ink);
         }
 
+        .act-on-today {
+            max-width: 852px;
+            margin: 12px auto 0;
+            width: 100%;
+            padding: 14px 16px;
+            background: var(--surface-raised);
+            border: 1px solid var(--line);
+            border-radius: 10px;
+        }
+        .act-on-today-title {
+            font-size: 12px;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+            color: var(--ink-tertiary);
+            margin-bottom: 10px;
+        }
+        .act-on-today-item {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            padding: 8px 0;
+            border-top: 1px solid var(--line);
+            font-size: 13px;
+        }
+        .act-on-today-item:first-of-type { border-top: none; padding-top: 0; }
+        .act-on-today-item-title { flex: 1; color: var(--ink); cursor: pointer; }
+        .act-on-today-item-title:hover { color: var(--accent); }
+        .act-on-today-item-meta { font-size: 11px; color: var(--ink-tertiary); white-space: nowrap; }
+
         .update-banner {
             max-width: 852px;
             margin: 12px auto 0;
@@ -1905,6 +1936,8 @@
 
         <div class="tab-bar">
             <button class="tab active" onclick="switchTab('all', this)">All <span class="tab-count" id="count-all">0</span></button>
+            <button class="tab" onclick="switchTab('inbox', this)">Inbox <span class="tab-count" id="count-inbox">0</span></button>
+            <button class="tab" onclick="switchTab('today', this)">Today <span class="tab-count" id="count-today">0</span></button>
             <button class="tab" onclick="switchTab('followups', this)">Follow ups <span class="tab-count" id="count-followups">0</span></button>
             <button class="tab" onclick="switchTab('favorites', this)">Favorites <span class="tab-count" id="count-favorites">0</span></button>
             <button class="tab" onclick="switchTab('you_owe', this)">I owe <span class="tab-count" id="count-you-owe">0</span></button>
@@ -1993,13 +2026,28 @@
                 </div>
             </div>
             <div class="settings-group">
-                <div class="settings-group-title">Bot Commands</div>
+                <div class="settings-group-title">Inbox keywords (message yourself)</div>
+                <div class="settings-row" style="flex-direction: column; align-items: flex-start; gap: 8px;">
+                    <span class="settings-row-label">No AI — instant capture, saves tokens</span>
+                    <div style="font-size: 12px; color: var(--ink-tertiary); line-height: 1.8;">
+                        <code style="background: var(--surface-sunken); padding: 1px 6px; border-radius: 3px; font-size: 11px;">todo:</code> / <code style="background: var(--surface-sunken); padding: 1px 6px; border-radius: 3px; font-size: 11px;">t:</code> — personal to-do<br>
+                        <code style="background: var(--surface-sunken); padding: 1px 6px; border-radius: 3px; font-size: 11px;">owe:</code> / <code style="background: var(--surface-sunken); padding: 1px 6px; border-radius: 3px; font-size: 11px;">o:</code> — you're promising something<br>
+                        <code style="background: var(--surface-sunken); padding: 1px 6px; border-radius: 3px; font-size: 11px;">wait:</code> / <code style="background: var(--surface-sunken); padding: 1px 6px; border-radius: 3px; font-size: 11px;">w:</code> — waiting on someone<br>
+                        <code style="background: var(--surface-sunken); padding: 1px 6px; border-radius: 3px; font-size: 11px;">ask:</code> / <code style="background: var(--surface-sunken); padding: 1px 6px; border-radius: 3px; font-size: 11px;">a:</code> — follow-up to track<br>
+                        <code style="background: var(--surface-sunken); padding: 1px 6px; border-radius: 3px; font-size: 11px;">remind:</code> / <code style="background: var(--surface-sunken); padding: 1px 6px; border-radius: 3px; font-size: 11px;">r:</code> — to-do + reminder (tomorrow, monday…)<br>
+                        <code style="background: var(--surface-sunken); padding: 1px 6px; border-radius: 3px; font-size: 11px;">note:</code> / <code style="background: var(--surface-sunken); padding: 1px 6px; border-radius: 3px; font-size: 11px;">n:</code> — capture only<br>
+                        <code style="background: var(--surface-sunken); padding: 1px 6px; border-radius: 3px; font-size: 11px;">done:</code> / <code style="background: var(--surface-sunken); padding: 1px 6px; border-radius: 3px; font-size: 11px;">d:</code> — mark item done<br>
+                        <code style="background: var(--surface-sunken); padding: 1px 6px; border-radius: 3px; font-size: 11px;">tasks</code> / <code style="background: var(--surface-sunken); padding: 1px 6px; border-radius: 3px; font-size: 11px;">today</code> — list inbox / today
+                    </div>
+                </div>
+            </div>
+            <div class="settings-group">
+                <div class="settings-group-title">Bot Commands (from chats)</div>
                 <div class="settings-row" style="flex-direction: column; align-items: flex-start; gap: 8px;">
                     <span class="settings-row-label">Message yourself on WhatsApp</span>
                     <div style="font-size: 12px; color: var(--ink-tertiary); line-height: 1.8;">
                         <code style="background: var(--surface-sunken); padding: 1px 6px; border-radius: 3px; font-size: 11px;">commitments</code> — list open commitments<br>
                         <code style="background: var(--surface-sunken); padding: 1px 6px; border-radius: 3px; font-size: 11px;">owe @person</code> — what you owe someone<br>
-                        <code style="background: var(--surface-sunken); padding: 1px 6px; border-radius: 3px; font-size: 11px;">done &lt;text&gt;</code> — mark commitment resolved<br>
                         <code style="background: var(--surface-sunken); padding: 1px 6px; border-radius: 3px; font-size: 11px;">search &lt;query&gt;</code> — find commitments
                     </div>
                 </div>
@@ -2343,6 +2391,23 @@
                     favChats = favView.fav_chats || {};
                     updateStats(stats);
                     renderFavoritesView(favView);
+                } else if (currentTab === 'inbox') {
+                    const [groups, stats] = await Promise.all([
+                        api('/api/commitments/grouped?source=inbox&status=open'),
+                        api('/api/commitments/stats')
+                    ]);
+                    updateStats(stats);
+                    renderGroups(groups, {
+                        emptyTitle: 'Inbox empty',
+                        emptyDesc: 'Message yourself on WhatsApp: todo: … | owe: … | wait: … | remind: … | note: …'
+                    });
+                } else if (currentTab === 'today') {
+                    const [items, stats] = await Promise.all([
+                        api('/api/act-on-today'),
+                        api('/api/commitments/stats')
+                    ]);
+                    updateStats(stats);
+                    renderActOnToday(items);
                 } else {
                     const [groups, stats, favView, muted, filter] = await Promise.all([
                         api('/api/commitments/grouped?status=' + (currentTab === 'resolved' ? 'resolved' : 'open')),
@@ -2366,6 +2431,8 @@
 
         function updateStats(stats) {
             document.getElementById('count-all').textContent = stats.open;
+            document.getElementById('count-inbox').textContent = stats.inbox || 0;
+            document.getElementById('count-today').textContent = stats.act_on_today || 0;
             document.getElementById('count-you-owe').textContent = stats.you_owe;
             document.getElementById('count-they-owe').textContent = stats.they_owe;
             document.getElementById('count-resolved').textContent = stats.resolved;
@@ -2386,12 +2453,13 @@
             loadDashboard();
         }
 
-        function renderGroups(groups) {
+        function renderGroups(groups, opts) {
+            opts = opts || {};
             const container = document.getElementById('commitments-container');
             if (!groups || groups.length === 0) {
                 container.innerHTML = `<div class="empty-state">
-                    <div class="empty-state-title">No commitments yet</div>
-                    <div class="empty-state-desc">Commit is listening to your WhatsApp conversations. Commitments will appear here as they're detected.</div>
+                    <div class="empty-state-title">${opts.emptyTitle || 'No commitments yet'}</div>
+                    <div class="empty-state-desc">${opts.emptyDesc || 'Commit is listening to your WhatsApp conversations. Commitments will appear here as they\'re detected.'}</div>
                 </div>`;
                 return;
             }
@@ -2805,7 +2873,7 @@
             for (const c of items) {
                 const age = commitmentAge(c.created_at);
                 const avatarStyle = c.is_group ? ' style="border-radius: 6px;"' : '';
-                const name = c.chat_name || c.person_name;
+                const name = chatLabel(c);
                 html += `<div class="commitment-card followup-card" id="card-${c.id}">
                     <div class="commitment-top">
                         <div class="commitment-body">
@@ -2965,8 +3033,8 @@
                         <div class="commitment-top">
                             <div class="commitment-body">
                                 <div class="commitment-title"${titleStyle}>${esc(c.title)}</div>
-                                ${!isResolved && c.person_name && (group.is_group || !group.name) ? `<div class="commitment-context" style="margin-top:2px;font-size:12px;color:var(--ink-secondary)">${group.is_group ? 'with ' : ''}${esc(c.person_name)}</div>` : ''}
-                                ${!isResolved && c.context ? `<div class="commitment-context">${esc(c.context)}</div>` : ''}
+                                ${!isResolved ? `<div class="commitment-context" style="margin-top:2px;font-size:12px;color:var(--ink-secondary)">${group.is_group ? 'In ' + esc(group.name) : esc(chatLabel(c))}${c.source_time ? ' · ' + esc(c.source_time) : ''}</div>` : ''}
+                                ${!isResolved && c.context && c.context !== 'To-do' && c.context !== 'Ask' && c.context !== 'Note' && c.context !== 'Owe' ? `<div class="commitment-context">${esc(c.context)}</div>` : ''}
                                 ${!isResolved && c.source_quote ? `<div class="commitment-source">${chatSvg}<div class="source-text"><span class="source-quote">"${esc(c.source_quote)}"</span>${c.source_time ? `<span class="source-time">${esc(c.source_time)}</span>` : ''}</div></div>` : ''}
                                 <div class="commitment-meta">
                                     <span class="commitment-direction ${dirClass}">${dirLabel}</span>
@@ -2982,6 +3050,7 @@
                             <button class="favorite-btn ${starClass}" onclick="toggleFavorite('${escAttr(c.id)}')">${starSvg}</button>
                             <div class="commitment-actions">
                                 <button class="action-btn" onclick="showReply('${escAttr(c.id)}','${escAttr(c.chat_jid)}')">Reply</button>
+                                <button class="action-btn" onclick="snoozeWeek('${escAttr(c.id)}')">Snooze</button>
                                 <button class="action-btn done" onclick="updateStatus('${escAttr(c.id)}','resolved')">Done</button>
                                 <button class="action-btn" onclick="updateStatus('${escAttr(c.id)}','dismissed')">Dismiss</button>
                             </div>` : `<div class="commitment-actions" style="opacity:1;">
@@ -3023,6 +3092,94 @@
             if (diffDays >= 7) cls = 'stale';
             if (diffDays >= 14) cls = 'overdue';
             return {text, cls};
+        }
+
+        function isOpaqueName(name, jid) {
+            if (!name || !jid) return true;
+            const user = jid.split('@')[0];
+            if (name === user) return true;
+            const digits = name.replace(/^\+/, '');
+            return /^\d{10,}$/.test(digits);
+        }
+
+        function isInvalidName(name) {
+            if (!name) return true;
+            const low = name.trim().toLowerCase();
+            return low === 'unknown' || low === 'someone' || low === 'user' || low === 'contact';
+        }
+
+        function chatLabel(c) {
+            if (c.source === 'inbox') return 'Inbox (you)';
+            for (const n of [c.person_name, c.chat_name]) {
+                if (n && !isInvalidName(n) && !isOpaqueName(n, c.chat_jid)) return n;
+            }
+            if (c.is_group) return c.chat_name || 'Group chat';
+            if (c.source_quote) {
+                const q = c.source_quote.length > 40 ? c.source_quote.slice(0, 40) + '…' : c.source_quote;
+                return 'Private chat · "' + q + '"';
+            }
+            return 'Private chat';
+        }
+
+        function renderActOnToday(items) {
+            const container = document.getElementById('commitments-container');
+            if (!items || items.length === 0) {
+                container.innerHTML = `<div class="empty-state">
+                    <div class="empty-state-title">Nothing urgent today</div>
+                    <div class="empty-state-desc">Due reminders, aging promises, and follow-ups will show here.</div>
+                </div>`;
+                return;
+            }
+            let html = '';
+            for (const c of items) {
+                const label = chatLabel(c);
+                const dirLabel = c.direction === 'they_owe' ? 'They owe' : 'You owe';
+                const src = c.source === 'inbox' ? 'Inbox' : dirLabel;
+                const rem = c.reminder_at ? formatReminderTime(c.reminder_at) : '';
+                html += `<div class="commitment-card" id="card-${escAttr(c.id)}">
+                    <div class="commitment-top">
+                        <div class="commitment-body">
+                            <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap;">
+                                <div class="group-avatar" style="width:28px;height:28px;font-size:10px;">${getInitials(label)}</div>
+                                <span style="font-size:13px;font-weight:500;color:var(--ink);">${esc(label)}</span>
+                                <span class="commitment-direction ${c.direction === 'you_owe' ? 'you-owe' : 'they-owe'}" style="font-size:11px;">${esc(src)}</span>
+                                ${rem ? `<span class="commitment-age">${esc(rem)}</span>` : ''}
+                            </div>
+                            <div class="commitment-title">${esc(c.title)}</div>
+                            ${c.context ? `<div class="commitment-context">${esc(c.context)}</div>` : ''}
+                            ${c.source_quote ? `<div class="commitment-source">${chatSvg}<div class="source-text"><span class="source-quote">"${esc(c.source_quote)}"</span>${c.source_time ? `<span class="source-time">${esc(c.source_time)}</span>` : ''}</div></div>` : ''}
+                            <div class="commitment-actions followup-actions">
+                                ${c.source !== 'inbox' && c.direction === 'they_owe' ? `<button class="action-btn" onclick="nudge('${escAttr(c.id)}','${escAttr(c.chat_jid)}')">Nudge</button>` : ''}
+                                <button class="action-btn" onclick="snoozeWeek('${escAttr(c.id)}')">Snooze</button>
+                                <button class="action-btn done" onclick="updateStatus('${escAttr(c.id)}','resolved')">Done</button>
+                                <button class="action-btn" onclick="updateStatus('${escAttr(c.id)}','dismissed')">Dismiss</button>
+                            </div>
+                        </div>
+                    </div>
+                </div>`;
+            }
+            container.innerHTML = html;
+        }
+
+        async function snoozeWeek(id) {
+            try {
+                await api('/api/commitments/snooze', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({id, days: 7})
+                });
+                broadcastChange();
+                showUndoToast('Snoozed for 1 week', () => {
+                    api('/api/commitments/remind', {
+                        method: 'POST',
+                        headers: {'Content-Type': 'application/json'},
+                        body: JSON.stringify({id, remind_at: ''})
+                    }).then(() => { broadcastChange(); loadDashboard(); });
+                });
+                loadDashboard();
+            } catch (e) {
+                console.error('snooze error:', e);
+            }
         }
 
         async function updateStatus(id, status) {
@@ -3497,29 +3654,6 @@
                 loadDashboard();
             }
         }, 30000);
-
-        // ── Update check ──
-        async function checkForUpdate() {
-            try {
-                const local = await api('/api/version');
-                const resp = await fetch('https://mitensampat.github.io/commit/version.json', { cache: 'no-store' });
-                if (!resp.ok) return;
-                const remote = await resp.json();
-                if (remote.version && remote.version !== local.version && !sessionStorage.getItem('update-dismissed')) {
-                    document.getElementById('update-banner').style.display = 'flex';
-                }
-            } catch {}
-        }
-        function dismissUpdate() {
-            document.getElementById('update-banner').style.display = 'none';
-            sessionStorage.setItem('update-dismissed', '1');
-        }
-        // Check on load if 3+ days since last check
-        const lastCheck = localStorage.getItem('update-last-check') || 0;
-        if (Date.now() - lastCheck > 3 * 24 * 3600000) {
-            checkForUpdate();
-            localStorage.setItem('update-last-check', Date.now());
-        }
 
         // ── Multi-tab sync ──
         const bc = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('commit-sync') : null;

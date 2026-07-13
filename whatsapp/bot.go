@@ -210,10 +210,12 @@ func formatPersonCommitments(name string, items []*commitmentRef) string {
 }
 
 func (c *Client) cmdDone(query string) string {
-	commitments, err := c.db.GetCommitments("open")
+	open, err := c.db.GetCommitments("open")
 	if err != nil {
 		return fmt.Sprintf("Error: %v", err)
 	}
+	inbox, _ := c.db.GetInboxCommitments("open")
+	commitments := append(open, inbox...)
 
 	query = strings.ToLower(query)
 	for _, cm := range commitments {
@@ -253,13 +255,26 @@ func (c *Client) cmdSearch(query string) string {
 }
 
 func (c *Client) cmdHelp() string {
-	return `*Commit Bot Commands:*
+	return `*Commit Bot — message yourself:*
 
-commitments — list all open commitments
+*Inbox (no AI, saves tokens):*
+todo: text  — personal to-do
+owe: text   — you're promising something
+wait: text  — waiting on someone
+ask: text   — follow-up to track
+remind: text — to-do + reminder (tomorrow, monday…)
+note: text  — capture only
+done: text  — mark item done
+
+Short: t: o: w: a: r: n: d:
+
+tasks / today — list inbox / today's items
+
+*From chats (AI extracted):*
+commitments — open owes from chats
 owe @person — what you owe someone
-done <text> — mark a commitment resolved
 search <query> — find commitments
-help — show this message`
+help — this message`
 }
 
 type commitmentRef struct {

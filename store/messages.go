@@ -2,6 +2,7 @@ package store
 
 import (
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -160,62 +161,154 @@ func (db *DB) GetChatDisplayName(chatJID string) string {
 		"SELECT sender_name FROM messages WHERE chat_jid = ? AND is_from_me = 0 AND sender_name != '' ORDER BY timestamp DESC LIMIT 1",
 		chatJID,
 	).Scan(&name)
-	if name != "" {
+	if name != "" && !IsOpaqueName(name, chatJID) {
 		return name
 	}
 	db.conn.QueryRow(
 		"SELECT chat_name FROM messages WHERE chat_jid = ? AND chat_name != '' ORDER BY timestamp DESC LIMIT 1",
 		chatJID,
 	).Scan(&name)
-	return name
+	if name != "" && !IsOpaqueName(name, chatJID) {
+		return name
+	}
+	return ""
 }
 
 func (db *DB) GetChatJIDsNeedingNames() ([]string, error) {
 	rows, err := db.conn.Query(`
 		SELECT DISTINCT chat_jid FROM (
-			SELECT chat_jid FROM commitments WHERE person_name = '' OR chat_name = ''
+			SELECT chat_jid FROM commitments WHERE status = 'open'
 			UNION
-			SELECT chat_jid FROM messages WHERE (sender_name = '' OR chat_name = '') AND is_from_me = 0
+			SELECT chat_jid FROM messages WHERE is_from_me = 0
 		)
 	`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
+	seen := map[string]bool{}
 	var jids []string
 	for rows.Next() {
 		var jid string
 		if err := rows.Scan(&jid); err != nil {
 			return nil, err
 		}
-		if jid != "" {
+		if jid == "" || seen[jid] {
+			continue
+		}
+		if db.NeedsNameResolution(jid) {
+			seen[jid] = true
 			jids = append(jids, jid)
 		}
 	}
 	return jids, rows.Err()
 }
 
+func (db *DB) GetCommitmentNamesForChat(chatJID string) (personName, chatName string) {
+	db.conn.QueryRow(
+		"SELECT person_name, chat_name FROM commitments WHERE chat_jid = ? ORDER BY created_at DESC LIMIT 1",
+		chatJID,
+	).Scan(&personName, &chatName)
+	return personName, chatName
+}
+
+func (db *DB) NeedsNameResolution(chatJID string) bool {
+	person, chat := db.GetCommitmentNamesForChat(chatJID)
+	if IsInvalidDisplayName(person) || IsInvalidDisplayName(chat) {
+		return true
+	}
+	if IsOpaqueName(person, chatJID) || IsOpaqueName(chat, chatJID) {
+		return true
+	}
+	var shortName int
+	db.conn.QueryRow(`
+		SELECT COUNT(*) FROM commitments WHERE chat_jid = ?
+			AND (length(person_name) <= 4 OR length(chat_name) <= 4)`, chatJID).Scan(&shortName)
+	if shortName > 0 {
+		return true
+	}
+	return false
+}
+
 func (db *DB) ApplyChatDisplayName(chatJID, name string) error {
-	if name == "" {
+	if name == "" || IsOpaqueName(name, chatJID) || IsInvalidDisplayName(name) {
 		return nil
 	}
+	user := stringsCutUser(chatJID)
 	_, err := db.conn.Exec(`
-		UPDATE messages SET chat_name = ? WHERE chat_jid = ? AND chat_name = ''`,
-		name, chatJID)
+		UPDATE messages SET chat_name = ?
+		WHERE chat_jid = ? AND (
+			chat_name = '' OR chat_name = ? OR lower(chat_name) = 'unknown'
+			OR length(?) > length(chat_name)
+		)`,
+		name, chatJID, user, name)
 	if err != nil {
 		return err
 	}
 	_, err = db.conn.Exec(`
-		UPDATE messages SET sender_name = ? WHERE chat_jid = ? AND is_from_me = 0 AND sender_name = ''`,
-		name, chatJID)
+		UPDATE messages SET sender_name = ?
+		WHERE chat_jid = ? AND is_from_me = 0 AND (
+			sender_name = '' OR sender_name = ? OR lower(sender_name) = 'unknown'
+			OR length(?) > length(sender_name)
+		)`,
+		name, chatJID, user, name)
 	if err != nil {
 		return err
 	}
 	_, err = db.conn.Exec(`
 		UPDATE commitments SET person_name = ?, chat_name = ?
-		WHERE chat_jid = ? AND (person_name = '' OR chat_name = '')`,
-		name, name, chatJID)
+		WHERE chat_jid = ? AND (
+			person_name = '' OR person_name = ? OR lower(person_name) = 'unknown'
+			OR chat_name = '' OR chat_name = ? OR lower(chat_name) = 'unknown'
+			OR length(?) > length(person_name) OR length(?) > length(chat_name)
+		)`,
+		name, name, chatJID, user, user, name, name)
 	return err
+}
+
+func (db *DB) BackfillInvalidPersonNames() (int64, error) {
+	res, err := db.conn.Exec(`
+		UPDATE commitments SET person_name = chat_name
+		WHERE lower(trim(person_name)) IN ('unknown', 'someone', 'user', 'contact', 'n/a', 'na', 'sir', 'dude', 'bro', 'boss', 'hey')
+			AND chat_name != '' AND lower(trim(chat_name)) NOT IN ('unknown', 'someone', 'user', 'contact', 'n/a', 'na')`)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+func stringsCutUser(chatJID string) string {
+	user, _, _ := strings.Cut(chatJID, "@")
+	return user
+}
+
+type SelfMessage struct {
+	ChatJID   string
+	Content   string
+	Timestamp time.Time
+}
+
+func (db *DB) GetRecentSelfMessages(within time.Duration) ([]*SelfMessage, error) {
+	since := time.Now().Add(-within).Unix()
+	rows, err := db.conn.Query(`
+		SELECT chat_jid, content, timestamp FROM messages
+		WHERE is_from_me = 1 AND timestamp >= ?
+		ORDER BY timestamp ASC`, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*SelfMessage
+	for rows.Next() {
+		m := &SelfMessage{}
+		var ts int64
+		if err := rows.Scan(&m.ChatJID, &m.Content, &ts); err != nil {
+			return nil, err
+		}
+		m.Timestamp = time.Unix(ts, 0)
+		out = append(out, m)
+	}
+	return out, rows.Err()
 }
 
 func boolToInt(b bool) int {

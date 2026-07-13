@@ -180,8 +180,11 @@ func (c *Client) Login(ctx context.Context) (<-chan string, error) {
 func (c *Client) handleEvent(rawEvt interface{}) {
 	switch evt := rawEvt.(type) {
 	case *events.Message:
-		if !c.handleBotCommand(context.Background(), evt) {
-			c.handleMessage(evt)
+		ctx := context.Background()
+		if !c.tryInboxCapture(ctx, evt) {
+			if !c.handleBotCommand(ctx, evt) {
+				c.handleMessage(evt)
+			}
 		}
 	case *events.HistorySync:
 		go c.handleHistorySync(evt)
@@ -194,6 +197,10 @@ func (c *Client) handleEvent(rawEvt interface{}) {
 			c.connected = true
 		}
 		c.mu.Unlock()
+		go func() {
+			time.Sleep(3 * time.Second)
+			c.backfillMissingNames(c.appCtx)
+		}()
 	case *events.Disconnected:
 		log.Println("WhatsApp disconnected")
 		c.mu.Lock()
@@ -279,13 +286,12 @@ func (c *Client) handleMessage(evt *events.Message) {
 }
 
 func (c *Client) resolveSenderName(sender types.JID, pushName string) string {
-	if pushName != "" {
-		return pushName
+	if !sender.IsEmpty() {
+		if name := c.lookupContactName(sender); name != "" {
+			return name
+		}
 	}
-	if sender.IsEmpty() {
-		return ""
-	}
-	return c.lookupContactName(sender)
+	return strings.TrimSpace(pushName)
 }
 
 func (c *Client) resolveChatDisplayName(chatJID string) string {
@@ -300,30 +306,86 @@ func (c *Client) resolveChatDisplayName(chatJID string) string {
 
 func (c *Client) lookupContactName(jid types.JID) string {
 	jid = jid.ToNonAD()
+
 	c.mu.RLock()
 	client := c.wa
 	c.mu.RUnlock()
-	if client != nil && client.Store != nil && client.Store.Contacts != nil {
-		info, err := client.Store.Contacts.GetContact(context.Background(), jid)
-		if err == nil && info.Found {
-			if info.FullName != "" {
-				return info.FullName
-			}
-			if info.FirstName != "" {
-				return info.FirstName
-			}
-			if info.PushName != "" {
-				return info.PushName
-			}
-			if info.BusinessName != "" {
-				return info.BusinessName
+
+	// LID chats: resolve phone number first — saved contact full name lives on the PN entry.
+	if client != nil && client.Store != nil && client.Store.LIDs != nil && jid.Server == types.HiddenUserServer {
+		if pn, err := client.Store.LIDs.GetPNForLID(context.Background(), jid); err == nil && !pn.IsEmpty() {
+			if name := c.contactFromStore(pn.ToNonAD()); name != "" {
+				return name
 			}
 		}
 	}
-	if jid.User != "" && jid.Server == types.DefaultUserServer {
+
+	if name := c.contactFromStore(jid); name != "" {
+		return name
+	}
+
+	if jid.Server == types.DefaultUserServer {
 		return "+" + jid.User
 	}
-	return jid.User
+	return ""
+}
+
+func (c *Client) contactFromStore(jid types.JID) string {
+	c.mu.RLock()
+	client := c.wa
+	c.mu.RUnlock()
+	if client == nil || client.Store == nil || client.Store.Contacts == nil {
+		return ""
+	}
+	info, err := client.Store.Contacts.GetContact(context.Background(), jid)
+	if err != nil || !info.Found {
+		return ""
+	}
+	if info.FullName != "" {
+		return info.FullName
+	}
+	if info.FirstName != "" {
+		return info.FirstName
+	}
+	if info.BusinessName != "" {
+		return info.BusinessName
+	}
+	if jid.Server == types.HiddenUserServer {
+		return ""
+	}
+	if info.PushName != "" {
+		return info.PushName
+	}
+	return ""
+}
+
+// ResolveChatLabel returns the best display name for a chat, resolving LID contacts when possible.
+func (c *Client) ResolveChatLabel(chatJID string, personName, chatName, sourceQuote string, isGroup bool) string {
+	if picked := store.PickDisplayName(chatJID, personName, chatName); picked != "" {
+		return picked
+	}
+	if store.IsInvalidDisplayName(personName) && chatName != "" && !store.IsOpaqueName(chatName, chatJID) {
+		return chatName
+	}
+	if isGroup {
+		if jid, err := types.ParseJID(chatJID); err == nil {
+			if name := c.getChatName(jid); name != "" && !store.IsOpaqueName(name, chatJID) {
+				return name
+			}
+		}
+		return "Group chat"
+	}
+	if name := c.resolveChatDisplayName(chatJID); name != "" {
+		return name
+	}
+	if sourceQuote != "" {
+		q := sourceQuote
+		if len(q) > 36 {
+			q = q[:36] + "…"
+		}
+		return "Private chat · \"" + q + "\""
+	}
+	return "Private chat"
 }
 
 func (c *Client) getChatName(jid types.JID) string {
@@ -445,25 +507,35 @@ func (c *Client) startLoops(ctx context.Context) {
 	c.loopsStarted = true
 	c.mu.Unlock()
 	go c.backfillMissingNames(ctx)
+	go c.backfillInboxCapture(ctx)
 	go c.extractor.StartProcessingLoop(ctx)
 	go c.reminderLoop(ctx)
 }
 
 func (c *Client) backfillMissingNames(ctx context.Context) {
+	if n, err := c.db.BackfillInvalidPersonNames(); err == nil && n > 0 {
+		log.Printf("backfill: fixed %d Unknown person names", n)
+	}
 	jids, err := c.db.GetChatJIDsNeedingNames()
 	if err != nil {
 		log.Printf("backfill names: %v", err)
 		return
 	}
 	for _, chatJID := range jids {
-		name := c.resolveChatDisplayName(chatJID)
-		if name == "" {
+		resolved := c.resolveChatDisplayName(chatJID)
+		if resolved == "" || store.IsOpaqueName(resolved, chatJID) || store.IsInvalidDisplayName(resolved) {
 			if jid, err := types.ParseJID(chatJID); err == nil {
-				name = c.lookupContactName(jid)
+				resolved = c.lookupContactName(jid)
 			}
 		}
-		if name != "" {
-			if err := c.db.ApplyChatDisplayName(chatJID, name); err != nil {
+		if resolved == "" || store.IsOpaqueName(resolved, chatJID) || store.IsInvalidDisplayName(resolved) {
+			continue
+		}
+		person, chat := c.db.GetCommitmentNamesForChat(chatJID)
+		current := store.PickDisplayName(chatJID, person, chat)
+		best := store.PreferName(current, resolved)
+		if best != "" && (best != current || store.IsInvalidDisplayName(person)) {
+			if err := c.db.ApplyChatDisplayName(chatJID, best); err != nil {
 				log.Printf("backfill name for %s: %v", chatJID, err)
 			}
 		}
