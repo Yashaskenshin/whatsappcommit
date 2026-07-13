@@ -179,7 +179,7 @@ func (e *Extractor) ProcessBatch(ctx context.Context) error {
 			c := &store.Commitment{
 				ChatJID:     chatJID,
 				ChatName:    chatMsgs[0].ChatName,
-				PersonName:  ec.PersonName,
+				PersonName:  sanitizePersonName(ec.PersonName),
 				Title:       ec.Title,
 				Context:     ec.Context,
 				Direction:   ec.Direction,
@@ -196,7 +196,7 @@ func (e *Extractor) ProcessBatch(ctx context.Context) error {
 					if strings.Contains(m.Content, ec.SourceQuote) || strings.Contains(ec.SourceQuote, m.Content) {
 						c.MessageID = m.ID
 						c.SourceTime = m.Timestamp.Format("Jan 2, 3:04 PM")
-						if c.PersonName == "" && !m.IsFromMe && m.SenderName != "" {
+						if (c.PersonName == "" || store.IsInvalidDisplayName(c.PersonName)) && !m.IsFromMe && m.SenderName != "" && !store.IsInvalidDisplayName(m.SenderName) {
 							c.PersonName = m.SenderName
 							c.PersonJID = m.SenderJID
 						}
@@ -204,8 +204,13 @@ func (e *Extractor) ProcessBatch(ctx context.Context) error {
 					}
 				}
 			}
-			if c.PersonName == "" {
+			if c.PersonName == "" || store.IsInvalidDisplayName(c.PersonName) {
 				c.PersonName, c.PersonJID = inferPersonName(chatMsgs, ec.Direction, ec.SourceQuote)
+			}
+			if c.PersonName == "" || store.IsInvalidDisplayName(c.PersonName) {
+				if name := store.PickDisplayName(chatJID, "", c.ChatName); name != "" {
+					c.PersonName = name
+				}
 			}
 			if c.SourceTime == "" && len(chatMsgs) > 0 {
 				c.SourceTime = chatMsgs[len(chatMsgs)-1].Timestamp.Format("Jan 2, 3:04 PM")
@@ -331,6 +336,13 @@ func groupMessagesByChat(msgs []*store.Message) map[string][]*store.Message {
 	return grouped
 }
 
+func sanitizePersonName(name string) string {
+	if store.IsInvalidDisplayName(name) {
+		return ""
+	}
+	return strings.TrimSpace(name)
+}
+
 func inferChatName(msgs []*store.Message) string {
 	for _, m := range msgs {
 		if m.ChatName != "" {
@@ -344,15 +356,17 @@ func inferPersonName(msgs []*store.Message, direction, sourceQuote string) (stri
 	// Prefer the person tied to the commitment quote.
 	for _, m := range msgs {
 		if sourceQuote != "" && (strings.Contains(m.Content, sourceQuote) || strings.Contains(sourceQuote, m.Content)) {
-			if !m.IsFromMe && m.SenderName != "" {
+			if !m.IsFromMe && m.SenderName != "" && !store.IsInvalidDisplayName(m.SenderName) {
 				return m.SenderName, m.SenderJID
 			}
 			if m.IsFromMe {
-				// Find the other party in this chat.
 				for _, other := range msgs {
-					if !other.IsFromMe && other.SenderName != "" {
+					if !other.IsFromMe && other.SenderName != "" && !store.IsInvalidDisplayName(other.SenderName) {
 						return other.SenderName, other.SenderJID
 					}
+				}
+				if !m.IsGroup && m.ChatName != "" && !store.IsInvalidDisplayName(m.ChatName) {
+					return m.ChatName, m.ChatJID
 				}
 			}
 		}
@@ -360,8 +374,13 @@ func inferPersonName(msgs []*store.Message, direction, sourceQuote string) (stri
 	// For "you owe", the other person is typically who asked or who you promised.
 	if direction == "you_owe" {
 		for _, m := range msgs {
-			if !m.IsFromMe && m.SenderName != "" {
+			if !m.IsFromMe && m.SenderName != "" && !store.IsInvalidDisplayName(m.SenderName) {
 				return m.SenderName, m.SenderJID
+			}
+		}
+		if len(msgs) > 0 && !msgs[0].IsGroup {
+			if name := store.PickDisplayName(msgs[0].ChatJID, "", msgs[0].ChatName); name != "" {
+				return name, msgs[0].ChatJID
 			}
 		}
 	}
@@ -385,17 +404,17 @@ func inferPersonName(msgs []*store.Message, direction, sourceQuote string) (stri
 }
 
 func phoneFromJID(jid string) string {
-	user, _, ok := strings.Cut(jid, "@")
-	if !ok || user == "" {
+	user, server, ok := strings.Cut(jid, "@")
+	if !ok || user == "" || server == "lid" {
 		return ""
 	}
 	if i := strings.Index(user, ":"); i > 0 {
 		user = user[:i]
 	}
-	if len(user) >= 8 {
+	if len(user) >= 8 && user[0] >= '0' && user[0] <= '9' {
 		return "+" + user
 	}
-	return user
+	return ""
 }
 
 func extractJSON(s string) string {

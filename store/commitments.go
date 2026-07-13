@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -27,7 +28,12 @@ type Commitment struct {
 	Favorited   bool      `json:"favorited"`
 	ResolvedBy  string     `json:"resolved_by"` // "user", "auto"
 	ReminderAt  *time.Time `json:"reminder_at,omitempty"`
+	Kind        string     `json:"kind"`   // commitment, todo, ask, note
+	Source      string     `json:"source"` // extracted, inbox
 }
+
+const commitmentColumns = `id, chat_jid, chat_name, person_name, person_jid, title, context, direction,
+	source_quote, source_time, message_id, status, due_hint, created_at, resolved_at, is_group, favorited, resolved_by, reminder_at, kind, source`
 
 type CommitmentGroup struct {
 	Name        string        `json:"name"`
@@ -53,31 +59,101 @@ func (db *DB) SaveCommitment(c *Commitment) error {
 	if c.ResolvedBy == "" {
 		c.ResolvedBy = "user"
 	}
+	if c.Kind == "" {
+		c.Kind = "commitment"
+	}
+	if c.Source == "" {
+		c.Source = "extracted"
+	}
 	_, err := db.conn.Exec(`
 		INSERT OR IGNORE INTO commitments
 			(id, chat_jid, chat_name, person_name, person_jid, title, context, direction,
-			 source_quote, source_time, message_id, status, due_hint, created_at, is_group, favorited, resolved_by)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			 source_quote, source_time, message_id, status, due_hint, created_at, is_group, favorited, resolved_by, kind, source)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		c.ID, c.ChatJID, c.ChatName, c.PersonName, c.PersonJID,
 		c.Title, c.Context, c.Direction, c.SourceQuote, c.SourceTime,
 		c.MessageID, c.Status, c.DueHint, c.CreatedAt.Unix(), boolToInt(c.IsGroup), boolToInt(c.Favorited),
-		c.ResolvedBy,
+		c.ResolvedBy, c.Kind, c.Source,
 	)
 	return err
 }
 
+func (db *DB) SaveInboxCommitment(c *Commitment) error {
+	if c.CreatedAt.IsZero() {
+		c.CreatedAt = time.Now()
+	}
+	if c.Kind == "" {
+		c.Kind = "todo"
+	}
+	c.Source = "inbox"
+	if c.Status == "" {
+		c.Status = "open"
+	}
+	if c.ResolvedBy == "" {
+		c.ResolvedBy = "user"
+	}
+	h := sha256.Sum256([]byte(fmt.Sprintf("inbox:%s:%s:%d", c.Kind, c.Title, time.Now().UnixNano())))
+	c.ID = fmt.Sprintf("%x", h[:16])
+
+	var reminderAt *int64
+	if c.ReminderAt != nil {
+		t := c.ReminderAt.Unix()
+		reminderAt = &t
+	}
+
+	_, err := db.conn.Exec(`
+		INSERT INTO commitments
+			(id, chat_jid, chat_name, person_name, person_jid, title, context, direction,
+			 source_quote, source_time, message_id, status, due_hint, created_at, is_group, favorited, resolved_by, reminder_at, kind, source)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		c.ID, c.ChatJID, c.ChatName, c.PersonName, c.PersonJID,
+		c.Title, c.Context, c.Direction, c.SourceQuote, c.SourceTime,
+		c.MessageID, c.Status, c.DueHint, c.CreatedAt.Unix(), boolToInt(c.IsGroup), boolToInt(c.Favorited),
+		c.ResolvedBy, reminderAt, c.Kind, c.Source,
+	)
+	return err
+}
+
+func (db *DB) GetInboxCommitments(status string) ([]*Commitment, error) {
+	return db.getCommitments(status, "inbox")
+}
+
+func (db *DB) GetTodayCommitments() ([]*Commitment, error) {
+	now := time.Now()
+	start := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	end := start.Add(24 * time.Hour)
+	rows, err := db.conn.Query(`
+		SELECT `+commitmentColumns+`
+		FROM commitments
+		WHERE status = 'open'
+			AND (
+				(reminder_at IS NOT NULL AND reminder_at >= ? AND reminder_at < ?)
+				OR (source = 'inbox' AND created_at >= ?)
+			)
+		ORDER BY COALESCE(reminder_at, created_at) ASC`,
+		start.Unix(), end.Unix(), start.Unix(),
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanCommitments(rows)
+}
+
 func (db *DB) GetCommitments(status string) ([]*Commitment, error) {
+	return db.getCommitments(status, "extracted")
+}
+
+func (db *DB) getCommitments(status, source string) ([]*Commitment, error) {
 	oneDayFromNow := time.Now().Add(24 * time.Hour).Unix()
-	query := `SELECT id, chat_jid, chat_name, person_name, person_jid, title, context, direction,
-		source_quote, source_time, message_id, status, due_hint, created_at, resolved_at, is_group, favorited, resolved_by, reminder_at
-		FROM commitments`
-	args := []any{}
+	query := `SELECT ` + commitmentColumns + ` FROM commitments WHERE source = ?`
+	args := []any{source}
 
 	if status == "open" {
-		query += " WHERE status = ? AND (reminder_at IS NULL OR reminder_at <= ?)"
+		query += " AND status = ? AND (reminder_at IS NULL OR reminder_at <= ?)"
 		args = append(args, status, oneDayFromNow)
 	} else if status != "" {
-		query += " WHERE status = ?"
+		query += " AND status = ?"
 		args = append(args, status)
 	}
 	query += " ORDER BY favorited DESC, created_at DESC"
@@ -123,10 +199,9 @@ func (db *DB) updateCommitmentStatus(id, status, resolvedBy string) error {
 func (db *DB) SearchCommitments(query string) ([]*Commitment, error) {
 	pattern := "%" + query + "%"
 	rows, err := db.conn.Query(`
-		SELECT id, chat_jid, chat_name, person_name, person_jid, title, context, direction,
-			source_quote, source_time, message_id, status, due_hint, created_at, resolved_at, is_group, favorited, resolved_by, reminder_at
+		SELECT `+commitmentColumns+`
 		FROM commitments
-		WHERE (title LIKE ? OR context LIKE ? OR person_name LIKE ? OR source_quote LIKE ? OR chat_name LIKE ?)
+		WHERE source = 'extracted' AND (title LIKE ? OR context LIKE ? OR person_name LIKE ? OR source_quote LIKE ? OR chat_name LIKE ?)
 		ORDER BY CASE WHEN status = 'open' THEN 0 ELSE 1 END, favorited DESC, created_at DESC`,
 		pattern, pattern, pattern, pattern, pattern,
 	)
@@ -147,7 +222,7 @@ func scanCommitments(rows *sql.Rows) ([]*Commitment, error) {
 		var isGroup, favorited int
 		if err := rows.Scan(&c.ID, &c.ChatJID, &c.ChatName, &c.PersonName, &c.PersonJID,
 			&c.Title, &c.Context, &c.Direction, &c.SourceQuote, &c.SourceTime,
-			&c.MessageID, &c.Status, &c.DueHint, &createdAt, &resolvedAt, &isGroup, &favorited, &c.ResolvedBy, &reminderAt); err != nil {
+			&c.MessageID, &c.Status, &c.DueHint, &createdAt, &resolvedAt, &isGroup, &favorited, &c.ResolvedBy, &reminderAt, &c.Kind, &c.Source); err != nil {
 			return nil, err
 		}
 		c.CreatedAt = time.Unix(createdAt, 0)
@@ -163,6 +238,12 @@ func scanCommitments(rows *sql.Rows) ([]*Commitment, error) {
 		c.Favorited = favorited == 1
 		if c.ResolvedBy == "" {
 			c.ResolvedBy = "user"
+		}
+		if c.Kind == "" {
+			c.Kind = "commitment"
+		}
+		if c.Source == "" {
+			c.Source = "extracted"
 		}
 		commitments = append(commitments, c)
 	}
@@ -181,8 +262,7 @@ func (db *DB) ToggleFavorite(id string) (bool, error) {
 
 func (db *DB) GetOpenCommitmentsForChat(chatJID string) ([]*Commitment, error) {
 	rows, err := db.conn.Query(`
-		SELECT id, chat_jid, chat_name, person_name, person_jid, title, context, direction,
-			source_quote, source_time, message_id, status, due_hint, created_at, resolved_at, is_group, favorited, resolved_by, reminder_at
+		SELECT `+commitmentColumns+`
 		FROM commitments
 		WHERE chat_jid = ? AND status = 'open'
 		ORDER BY created_at DESC`,
@@ -249,8 +329,7 @@ func (db *DB) GetFavoritesView() (*FavoritesView, error) {
 	thirtyDaysAgo := time.Now().Add(-30 * 24 * time.Hour).Unix()
 
 	rows, err := db.conn.Query(`
-		SELECT id, chat_jid, chat_name, person_name, person_jid, title, context, direction,
-			source_quote, source_time, message_id, status, due_hint, created_at, resolved_at, is_group, favorited, resolved_by, reminder_at
+		SELECT `+commitmentColumns+`
 		FROM commitments
 		WHERE (favorited = 1 OR chat_jid IN (SELECT chat_jid FROM favorite_chats))
 			AND status = 'open'
@@ -265,8 +344,7 @@ func (db *DB) GetFavoritesView() (*FavoritesView, error) {
 	}
 
 	rows, err = db.conn.Query(`
-		SELECT id, chat_jid, chat_name, person_name, person_jid, title, context, direction,
-			source_quote, source_time, message_id, status, due_hint, created_at, resolved_at, is_group, favorited, resolved_by, reminder_at
+		SELECT `+commitmentColumns+`
 		FROM commitments
 		WHERE (favorited = 1 OR chat_jid IN (SELECT chat_jid FROM favorite_chats))
 			AND status IN ('resolved', 'dismissed')
@@ -289,6 +367,10 @@ func (db *DB) GetFavoritesView() (*FavoritesView, error) {
 	}, nil
 }
 
+func GroupCommitments(commitments []*Commitment) []*CommitmentGroup {
+	return groupCommitments(commitments)
+}
+
 func groupCommitments(commitments []*Commitment) []*CommitmentGroup {
 	groupMap := make(map[string]*CommitmentGroup)
 	var order []string
@@ -299,9 +381,12 @@ func groupCommitments(commitments []*Commitment) []*CommitmentGroup {
 		}
 		g, ok := groupMap[key]
 		if !ok {
-			displayName := c.ChatName
+			displayName := PickDisplayName(c.ChatJID, c.PersonName, c.ChatName)
 			if displayName == "" {
-				displayName = c.PersonName
+				displayName = c.ChatName
+				if displayName == "" {
+					displayName = c.PersonName
+				}
 			}
 			g = &CommitmentGroup{
 				Name:    displayName,
@@ -344,6 +429,8 @@ type Stats struct {
 	Resolved  int `json:"resolved"`
 	Favorites int `json:"favorites"`
 	FollowUps int `json:"follow_ups"`
+	Inbox      int `json:"inbox"`
+	ActOnToday int `json:"act_on_today"`
 }
 
 func (db *DB) GetCommitmentStats() (*Stats, error) {
@@ -368,6 +455,11 @@ func (db *DB) GetCommitmentStats() (*Stats, error) {
 		WHERE (favorited = 1 OR chat_jid IN (SELECT chat_jid FROM favorite_chats))
 			AND status = 'open'`).Scan(&s.Favorites)
 	s.FollowUps, _ = db.CountFollowUps()
+	db.conn.QueryRow(`
+		SELECT COUNT(*) FROM commitments
+		WHERE source = 'inbox' AND status = 'open'`+snoozeFilter, oneDayFromNow).Scan(&s.Inbox)
+	today, _ := db.GetActOnToday(5)
+	s.ActOnToday = len(today)
 	return s, nil
 }
 
@@ -377,8 +469,7 @@ func (db *DB) GetFollowUps() ([]*Commitment, error) {
 	oneDayFromNow := time.Now().Add(24 * time.Hour).Unix()
 
 	rows, err := db.conn.Query(`
-		SELECT id, chat_jid, chat_name, person_name, person_jid, title, context, direction,
-			source_quote, source_time, message_id, status, due_hint, created_at, resolved_at, is_group, favorited, resolved_by, reminder_at
+		SELECT `+commitmentColumns+`
 		FROM commitments
 		WHERE status = 'open'
 			AND (
@@ -426,8 +517,7 @@ func (db *DB) CountFollowUps() (int, error) {
 func (db *DB) GetRecentlyAutoResolved() ([]*Commitment, error) {
 	oneDayAgo := time.Now().Add(-24 * time.Hour).Unix()
 	rows, err := db.conn.Query(`
-		SELECT id, chat_jid, chat_name, person_name, person_jid, title, context, direction,
-			source_quote, source_time, message_id, status, due_hint, created_at, resolved_at, is_group, favorited, resolved_by, reminder_at
+		SELECT `+commitmentColumns+`
 		FROM commitments
 		WHERE status = 'resolved' AND resolved_by = 'auto' AND resolved_at > ?
 		ORDER BY resolved_at DESC
@@ -452,6 +542,75 @@ func (db *DB) SetReminder(id string, at time.Time) error {
 func (db *DB) ClearReminder(id string) error {
 	_, err := db.conn.Exec("UPDATE commitments SET reminder_at = NULL WHERE id = ?", id)
 	return err
+}
+
+func (db *DB) InboxTitleExists(title string) bool {
+	title = strings.TrimSpace(strings.ToLower(title))
+	if title == "" {
+		return false
+	}
+	var count int
+	db.conn.QueryRow(`
+		SELECT COUNT(*) FROM commitments
+		WHERE source = 'inbox' AND status = 'open' AND lower(title) = ?`, title).Scan(&count)
+	return count > 0
+}
+
+func (db *DB) SnoozeCommitment(id string, days int) error {
+	if days <= 0 {
+		days = 7
+	}
+	at := time.Now().AddDate(0, 0, days)
+	_, err := db.conn.Exec("UPDATE commitments SET reminder_at = ? WHERE id = ?", at.Unix(), id)
+	return err
+}
+
+func (db *DB) GetActOnToday(limit int) ([]*Commitment, error) {
+	if limit <= 0 {
+		limit = 5
+	}
+	seen := map[string]bool{}
+	var out []*Commitment
+
+	add := func(items []*Commitment) {
+		for _, c := range items {
+			if len(out) >= limit {
+				return
+			}
+			if seen[c.ID] {
+				continue
+			}
+			seen[c.ID] = true
+			out = append(out, c)
+		}
+	}
+
+	today, _ := db.GetTodayCommitments()
+	add(today)
+
+	follow, _ := db.GetFollowUps()
+	add(follow)
+
+	if len(out) < limit {
+		threeDaysAgo := time.Now().Add(-72 * time.Hour).Unix()
+		oneDayFromNow := time.Now().Add(24 * time.Hour).Unix()
+		rows, err := db.conn.Query(`
+			SELECT `+commitmentColumns+`
+			FROM commitments
+			WHERE status = 'open'
+				AND direction = 'you_owe'
+				AND created_at < ?
+				AND (reminder_at IS NULL OR reminder_at <= ?)
+			ORDER BY created_at ASC
+			LIMIT ?`, threeDaysAgo, oneDayFromNow, limit-len(out))
+		if err == nil {
+			items, _ := scanCommitments(rows)
+			rows.Close()
+			add(items)
+		}
+	}
+
+	return out, nil
 }
 
 // Chat muting
@@ -496,8 +655,7 @@ func (db *DB) GetMutedChatJIDs() (map[string]bool, error) {
 func (db *DB) GetDueReminders() ([]*Commitment, error) {
 	now := time.Now().Unix()
 	rows, err := db.conn.Query(`
-		SELECT id, chat_jid, chat_name, person_name, person_jid, title, context, direction,
-			source_quote, source_time, message_id, status, due_hint, created_at, resolved_at, is_group, favorited, resolved_by, reminder_at
+		SELECT `+commitmentColumns+`
 		FROM commitments
 		WHERE status = 'open' AND reminder_at IS NOT NULL AND reminder_at <= ?
 		ORDER BY reminder_at ASC`, now)

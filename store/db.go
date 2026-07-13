@@ -125,7 +125,12 @@ func (db *DB) migrate() error {
 		)`)
 	}
 
-	db.setSchemaVersion(3)
+	if version < 4 {
+		db.conn.Exec("ALTER TABLE commitments ADD COLUMN kind TEXT NOT NULL DEFAULT 'commitment'")
+		db.conn.Exec("ALTER TABLE commitments ADD COLUMN source TEXT NOT NULL DEFAULT 'extracted'")
+	}
+
+	db.setSchemaVersion(4)
 	return nil
 }
 
