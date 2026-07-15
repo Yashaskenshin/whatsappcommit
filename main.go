@@ -41,12 +41,15 @@ func main() {
 	}
 	defer db.Close()
 
+	bootstrapAlertsFromEnv(db)
+
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	extractor := extraction.New(db, nil)
 	wa := whatsapp.New(db, dataDir, extractor, ctx)
 	extractor.SetNotifier(wa)
+	go wa.AlertPoller().Run(ctx)
 	srv := server.New(db, wa, extractor, defaultPort)
 
 	go func() {
@@ -148,4 +151,19 @@ func dataDirectory() (string, error) {
 		}
 	}
 	return newDir, nil
+}
+
+func bootstrapAlertsFromEnv(db *store.DB) {
+	if url := os.Getenv("COMMIT_ALERTS_URL"); url != "" && db.GetAlertsAPIURL() == "" {
+		_ = db.SetAlertsAPIURL(url)
+	}
+	if url := os.Getenv("RAILWAY_ALERTS_URL"); url != "" && db.GetAlertsAPIURL() == "" {
+		_ = db.SetAlertsAPIURL(url)
+	}
+	if token := os.Getenv("COMMIT_ALERTS_TOKEN"); token != "" && !db.HasAlertsAPIToken() {
+		_ = db.SetAlertsAPIToken(token)
+	}
+	if token := os.Getenv("RAILWAY_ALERTS_TOKEN"); token != "" && !db.HasAlertsAPIToken() {
+		_ = db.SetAlertsAPIToken(token)
+	}
 }

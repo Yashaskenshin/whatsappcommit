@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -161,6 +162,14 @@ func (e *Extractor) ProcessBatch(ctx context.Context) error {
 		if err != nil {
 			log.Printf("extraction failed for %s: %v", chatJID, err)
 			extractionErr = err
+			if isParseError(err) {
+				log.Printf("extraction: skipping unparseable batch for %s (marking processed)", chatJID)
+				ids := make([]string, len(chatMsgs))
+				for i, m := range chatMsgs {
+					ids[i] = m.ID
+				}
+				_ = e.db.MarkMessagesProcessed(ids)
+			}
 			if e.notifier != nil && strings.Contains(err.Error(), "429") {
 				e.debugMu.RLock()
 				lastNotify := e.lastNotifyAt
@@ -254,12 +263,16 @@ func (e *Extractor) extractFromChat(ctx context.Context, apiKey string, msgs []*
 	}
 
 	var result extractionResult
-	jsonStr := extractJSON(response)
+	jsonStr := sanitizeJSON(extractJSON(response))
 	if err := json.Unmarshal([]byte(jsonStr), &result); err != nil {
 		return nil, fmt.Errorf("parse response: %w", err)
 	}
 
 	return &result, nil
+}
+
+func isParseError(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "parse response:")
 }
 
 func buildExtractionPrompt(msgs []*store.Message, openCommitments []*store.Commitment) string {
@@ -418,9 +431,18 @@ func phoneFromJID(jid string) string {
 }
 
 func extractJSON(s string) string {
+	s = strings.TrimSpace(s)
+	if strings.HasPrefix(s, "```") {
+		s = strings.TrimPrefix(s, "```json")
+		s = strings.TrimPrefix(s, "```")
+		if i := strings.LastIndex(s, "```"); i >= 0 {
+			s = s[:i]
+		}
+		s = strings.TrimSpace(s)
+	}
 	start := strings.Index(s, "{")
 	if start == -1 {
-		return "{\"commitments\":[]}"
+		return "{\"commitments\":[],\"resolved\":[]}"
 	}
 	depth := 0
 	for i := start; i < len(s); i++ {
@@ -435,4 +457,61 @@ func extractJSON(s string) string {
 		}
 	}
 	return s[start:]
+}
+
+var trailingCommaRE = regexp.MustCompile(`,(\s*[}\]])`)
+
+func sanitizeJSON(s string) string {
+	s = trailingCommaRE.ReplaceAllString(s, "$1")
+	return stripJSONComments(s)
+}
+
+func stripJSONComments(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	inString := false
+	escaped := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if escaped {
+			b.WriteByte(c)
+			escaped = false
+			continue
+		}
+		if inString {
+			if c == '\\' {
+				escaped = true
+				b.WriteByte(c)
+				continue
+			}
+			if c == '"' {
+				inString = false
+			}
+			b.WriteByte(c)
+			continue
+		}
+		if c == '"' {
+			inString = true
+			b.WriteByte(c)
+			continue
+		}
+		if c == '/' && i+1 < len(s) {
+			if s[i+1] == '/' {
+				for i+2 < len(s) && s[i+2] != '\n' {
+					i++
+				}
+				continue
+			}
+			if s[i+1] == '*' {
+				i += 2
+				for i+1 < len(s) && !(s[i] == '*' && s[i+1] == '/') {
+					i++
+				}
+				i++
+				continue
+			}
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
 }

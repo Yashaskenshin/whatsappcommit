@@ -15,8 +15,10 @@ import (
 	"net/http"
 	"sync"
 	"time"
+	"strings"
 
 	"github.com/msfoundry/commit/extraction"
+	"github.com/msfoundry/commit/alerts"
 	"github.com/msfoundry/commit/store"
 	"github.com/msfoundry/commit/whatsapp"
 
@@ -24,7 +26,7 @@ import (
 	waTypes "go.mau.fi/whatsmeow/types"
 )
 
-const AppVersion = "1.3.0"
+const AppVersion = "1.4.0"
 
 //go:embed static
 var staticFS embed.FS
@@ -138,6 +140,10 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/chats/tracked", s.requireAuth(s.handleTrackedChats))
 	s.mux.HandleFunc("/api/chats/known", s.requireAuth(s.handleKnownChats))
 	s.mux.HandleFunc("/api/settings/filter", s.requireAuth(s.handleExtractionFilter))
+	s.mux.HandleFunc("/api/settings/alerts", s.requireAuth(s.handleAlertsSettings))
+	s.mux.HandleFunc("/api/settings/alerts/test", s.requireAuth(s.handleAlertsTest))
+	s.mux.HandleFunc("/api/settings/alerts/poll", s.requireAuth(s.handleAlertsPoll))
+	s.mux.HandleFunc("/api/settings/alerts/backfill", s.requireAuth(s.handleAlertsBackfill))
 	s.mux.HandleFunc("/api/messages/fresh-scan", s.requireAuth(s.handleFreshScan))
 	s.mux.HandleFunc("/api/commitments/remind", s.requireAuth(s.handleSetReminder))
 	s.mux.HandleFunc("/api/commitments/snooze", s.requireAuth(s.handleSnoozeCommitment))
@@ -514,6 +520,8 @@ func (s *Server) handleCommitments(w http.ResponseWriter, r *http.Request) {
 	switch source {
 	case "inbox":
 		commitments, err = s.db.GetInboxCommitments(status)
+	case "telegram", "ubcares":
+		commitments, err = s.db.GetTelegramAlerts(status)
 	default:
 		commitments, err = s.db.GetCommitments(status)
 	}
@@ -538,13 +546,20 @@ func (s *Server) handleCommitmentsGrouped(w http.ResponseWriter, r *http.Request
 		groups []*store.CommitmentGroup
 		err    error
 	)
-	if source == "inbox" {
+	switch source {
+	case "inbox":
 		items, e := s.db.GetInboxCommitments(status)
 		err = e
 		if err == nil {
 			groups = store.GroupCommitments(items)
 		}
-	} else {
+	case "telegram", "ubcares":
+		items, e := s.db.GetTelegramAlerts(status)
+		err = e
+		if err == nil {
+			groups = store.GroupCommitments(items)
+		}
+	default:
 		groups, err = s.db.GetCommitmentsGrouped(status)
 	}
 	if err != nil {
@@ -891,6 +906,111 @@ func (s *Server) handleUserName(w http.ResponseWriter, r *http.Request) {
 	http.Error(w, "method not allowed", 405)
 }
 
+func (s *Server) handleAlertsSettings(w http.ResponseWriter, r *http.Request) {
+	if r.Method == "GET" {
+		writeJSON(w, map[string]any{
+			"url":           s.db.GetAlertsAPIURL(),
+			"default_url":   store.DefaultAlertsAPIURL,
+			"enabled":       s.db.AlertsAPIEnabled(),
+			"poll_seconds":  s.db.GetAlertsPollSeconds(),
+			"has_token":     s.db.HasAlertsAPIToken(),
+			"configured":    s.db.HasAlertsAPIToken(),
+		})
+		return
+	}
+	if r.Method != "POST" {
+		http.Error(w, "method not allowed", 405)
+		return
+	}
+	var body struct {
+		URL         string `json:"url"`
+		Token       string `json:"token"`
+		Enabled     *bool  `json:"enabled"`
+		PollSeconds *int   `json:"poll_seconds"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		http.Error(w, "bad request", 400)
+		return
+	}
+	if body.URL != "" {
+		if err := s.db.SetAlertsAPIURL(body.URL); err != nil {
+			http.Error(w, "failed to save url", 500)
+			return
+		}
+	}
+	if body.Token != "" {
+		if err := s.db.SetAlertsAPIToken(body.Token); err != nil {
+			http.Error(w, "failed to save token", 500)
+			return
+		}
+	}
+	if body.Enabled != nil {
+		if err := s.db.SetAlertsAPIEnabled(*body.Enabled); err != nil {
+			http.Error(w, "failed to save enabled", 500)
+			return
+		}
+	}
+	if body.PollSeconds != nil {
+		if err := s.db.SetAlertsPollSeconds(*body.PollSeconds); err != nil {
+			http.Error(w, "failed to save poll interval", 500)
+			return
+		}
+	}
+	writeJSON(w, map[string]any{"ok": true})
+}
+
+func (s *Server) handleAlertsTest(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "POST" {
+		http.Error(w, "method not allowed", 405)
+		return
+	}
+	var body struct {
+		URL string `json:"url"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	url := strings.TrimSpace(body.URL)
+	if url == "" {
+		url = s.db.GetAlertsAPIURL()
+	}
+	if url == "" {
+		http.Error(w, "url required", 400)
+		return
+	}
+	if err := alerts.CheckHealth(r.Context(), url); err != nil {
+		writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true})
+}
+
+func (s *Server) handleAlertsPoll(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "POST" {
+		http.Error(w, "method not allowed", 405)
+		return
+	}
+	err := s.wa.AlertPoller().PollOnce(r.Context())
+	status := s.wa.AlertPoller().Status()
+	if err != nil {
+		writeJSON(w, map[string]any{"ok": false, "error": err.Error(), "status": status})
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "status": status})
+}
+
+func (s *Server) handleAlertsBackfill(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "POST" {
+		http.Error(w, "method not allowed", 405)
+		return
+	}
+	n, err := s.wa.AlertPoller().PollAllPending(r.Context(), 20)
+	status := s.wa.AlertPoller().Status()
+	if err != nil {
+		writeJSON(w, map[string]any{"ok": false, "error": err.Error(), "delivered": n, "status": status})
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "delivered": n, "status": status})
+}
+
 func (s *Server) handleReply(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "POST" {
 		http.Error(w, "method not allowed", 405)
@@ -1085,6 +1205,7 @@ func (s *Server) handleDebug(w http.ResponseWriter, r *http.Request) {
 			"connected":   s.wa.IsConnected(),
 			"has_session": s.wa.HasSession(),
 		},
+		"alerts": s.wa.AlertPoller().Status(),
 		"messages": map[string]any{
 			"total":       totalMsgs,
 			"processed":   processedMsgs,

@@ -19,6 +19,7 @@ import (
 	waLog "go.mau.fi/whatsmeow/util/log"
 
 	"github.com/msfoundry/commit/store"
+	"github.com/msfoundry/commit/alerts"
 
 	_ "modernc.org/sqlite"
 )
@@ -42,16 +43,24 @@ type Client struct {
 
 	pendingMu      sync.Mutex
 	pendingChoices []string // person names awaiting disambiguation
+
+	alertPoller *alerts.Poller
 }
 
 func New(db *store.DB, dataDir string, extractor Extractor, appCtx context.Context) *Client {
-	return &Client{
+	c := &Client{
 		db:        db,
 		dataDir:   dataDir,
 		extractor: extractor,
 		qrChan:    make(chan string, 5),
 		appCtx:    appCtx,
 	}
+	c.alertPoller = alerts.NewPoller(db, c)
+	return c
+}
+
+func (c *Client) AlertPoller() *alerts.Poller {
+	return c.alertPoller
 }
 
 func (c *Client) HasSession() bool {

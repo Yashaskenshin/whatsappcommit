@@ -1937,6 +1937,7 @@
         <div class="tab-bar">
             <button class="tab active" onclick="switchTab('all', this)">All <span class="tab-count" id="count-all">0</span></button>
             <button class="tab" onclick="switchTab('inbox', this)">Inbox <span class="tab-count" id="count-inbox">0</span></button>
+            <button class="tab" onclick="switchTab('ubcares', this)">UB Cares <span class="tab-count" id="count-ubcares">0</span></button>
             <button class="tab" onclick="switchTab('today', this)">Today <span class="tab-count" id="count-today">0</span></button>
             <button class="tab" onclick="switchTab('followups', this)">Follow ups <span class="tab-count" id="count-followups">0</span></button>
             <button class="tab" onclick="switchTab('favorites', this)">Favorites <span class="tab-count" id="count-favorites">0</span></button>
@@ -1979,6 +1980,34 @@
                         <button class="topbar-btn" id="settings-api-key-btn" onclick="updateApiKey()" style="padding: 5px 10px; white-space: nowrap;">Update</button>
                     </div>
                     <div id="api-key-msg" style="font-size: 11px; display: none;"></div>
+                </div>
+            </div>
+            <div class="settings-group">
+                <div class="settings-group-title">Telegram alerts (Railway)</div>
+                <div class="settings-row" style="flex-direction: column; align-items: flex-start; gap: 8px;">
+                    <span class="settings-row-label">Pull Telegram alerts into WhatsApp + Inbox</span>
+                    <div style="font-size: 11px; color: var(--ink-tertiary); line-height: 1.5;">
+                        Base URL only (not PowerBI). Commit calls <code style="background: var(--surface-sunken); padding: 1px 4px; border-radius: 3px;">/api/alerts/pending</code> and <code style="background: var(--surface-sunken); padding: 1px 4px; border-radius: 3px;">/api/alerts/ack</code> with Bearer <code style="background: var(--surface-sunken); padding: 1px 4px; border-radius: 3px;">ALERT_API_TOKEN</code>.
+                    </div>
+                    <label style="font-size: 12px; color: var(--ink-secondary); cursor: pointer;">
+                        <input type="checkbox" id="alerts-enabled" checked style="margin-right: 6px;" />
+                        Enabled
+                    </label>
+                    <input type="url" id="alerts-url" placeholder="https://ubcares-production.up.railway.app" style="font-size: 13px; padding: 5px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface-sunken); color: var(--ink); font-family: inherit; width: 100%;" />
+                    <input type="password" id="alerts-token" placeholder="ALERT_API_TOKEN (Bearer — not the PowerBI ?token=)" style="font-size: 13px; padding: 5px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface-sunken); color: var(--ink); font-family: inherit; width: 100%;" />
+                    <div style="display: flex; gap: 6px; align-items: center; width: 100%; flex-wrap: wrap;">
+                        <label style="font-size: 12px; color: var(--ink-secondary);">Poll every</label>
+                        <input type="number" id="alerts-poll-seconds" min="15" max="600" value="60" style="font-size: 13px; padding: 5px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface-sunken); color: var(--ink); font-family: inherit; width: 72px;" />
+                        <span style="font-size: 12px; color: var(--ink-secondary);">seconds</span>
+                    </div>
+                    <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+                        <button class="topbar-btn" type="button" onclick="testAlertsHealth()" style="padding: 5px 10px;">Test health</button>
+                        <button class="topbar-btn" type="button" onclick="pollAlertsNow()" style="padding: 5px 10px;">Poll now</button>
+                        <button class="topbar-btn" type="button" onclick="backfillAlerts()" style="padding: 5px 10px;">Pull all pending</button>
+                        <button class="topbar-btn" type="button" onclick="saveAlertsSettings()" style="padding: 5px 10px;">Save</button>
+                    </div>
+                    <div id="alerts-msg" style="font-size: 11px; display: none;"></div>
+                    <div id="alerts-status" style="font-size: 11px; color: var(--ink-tertiary);"></div>
                 </div>
             </div>
             <div class="settings-group">
@@ -2369,53 +2398,78 @@
 
         // ── Dashboard ──
         let dashboardLoaded = false;
-        async function loadDashboard() {
+        let loadSeq = 0;
+
+        async function loadDashboard(silent) {
+            const seq = ++loadSeq;
+            const tab = currentTab;
             const container = document.getElementById('commitments-container');
-            if (!dashboardLoaded && container) {
+            if (!silent && container) {
                 container.innerHTML = '<div style="text-align:center;padding:60px 0;"><div class="connecting-spinner"></div><div style="font-size:13px;color:var(--ink-tertiary);margin-top:8px;">Loading...</div></div>';
             }
+
+            function stale() {
+                return seq !== loadSeq || tab !== currentTab;
+            }
+
             try {
-                if (currentTab === 'followups') {
+                if (tab === 'followups') {
                     const [followUps, stats] = await Promise.all([
                         api('/api/followups'),
                         api('/api/commitments/stats')
                     ]);
+                    if (stale()) return;
                     updateStats(stats);
                     renderFollowUps(followUps);
                     return;
-                } else if (currentTab === 'favorites') {
+                } else if (tab === 'favorites') {
                     const [favView, stats] = await Promise.all([
                         api('/api/favorites'),
                         api('/api/commitments/stats')
                     ]);
+                    if (stale()) return;
                     favChats = favView.fav_chats || {};
                     updateStats(stats);
                     renderFavoritesView(favView);
-                } else if (currentTab === 'inbox') {
+                } else if (tab === 'inbox') {
                     const [groups, stats] = await Promise.all([
                         api('/api/commitments/grouped?source=inbox&status=open'),
                         api('/api/commitments/stats')
                     ]);
+                    if (stale()) return;
                     updateStats(stats);
                     renderGroups(groups, {
                         emptyTitle: 'Inbox empty',
                         emptyDesc: 'Message yourself on WhatsApp: todo: … | owe: … | wait: … | remind: … | note: …'
                     });
-                } else if (currentTab === 'today') {
+                } else if (tab === 'ubcares') {
+                    const [groups, stats] = await Promise.all([
+                        api('/api/commitments/grouped?source=telegram&status=open'),
+                        api('/api/commitments/stats')
+                    ]);
+                    if (stale()) return;
+                    updateStats(stats);
+                    renderGroups(groups, {
+                        emptyTitle: 'No UB Cares alerts',
+                        emptyDesc: 'Railway/Telegram project alerts forwarded to WhatsApp appear here.'
+                    });
+                } else if (tab === 'today') {
                     const [items, stats] = await Promise.all([
                         api('/api/act-on-today'),
                         api('/api/commitments/stats')
                     ]);
+                    if (stale()) return;
                     updateStats(stats);
                     renderActOnToday(items);
                 } else {
                     const [groups, stats, favView, muted, filter] = await Promise.all([
-                        api('/api/commitments/grouped?status=' + (currentTab === 'resolved' ? 'resolved' : 'open')),
+                        api('/api/commitments/grouped?status=' + (tab === 'resolved' ? 'resolved' : 'open')),
                         api('/api/commitments/stats'),
                         api('/api/favorites'),
                         api('/api/chats/muted'),
                         api('/api/settings/filter')
                     ]);
+                    if (stale()) return;
                     favChats = favView.fav_chats || {};
                     mutedChats = muted || {};
                     applyFilterSettings(filter);
@@ -2425,13 +2479,21 @@
                 }
                 dashboardLoaded = true;
             } catch (e) {
+                if (stale()) return;
                 console.error('load error:', e);
+                if (container) {
+                    container.innerHTML = `<div class="empty-state">
+                        <div class="empty-state-title">Could not load</div>
+                        <div class="empty-state-desc">${esc(e.message || 'Try refreshing the page.')}</div>
+                    </div>`;
+                }
             }
         }
 
         function updateStats(stats) {
             document.getElementById('count-all').textContent = stats.open;
             document.getElementById('count-inbox').textContent = stats.inbox || 0;
+            document.getElementById('count-ubcares').textContent = stats.ubcares || 0;
             document.getElementById('count-today').textContent = stats.act_on_today || 0;
             document.getElementById('count-you-owe').textContent = stats.you_owe;
             document.getElementById('count-they-owe').textContent = stats.they_owe;
@@ -3110,6 +3172,7 @@
 
         function chatLabel(c) {
             if (c.source === 'inbox') return 'Inbox (you)';
+            if (c.source === 'telegram') return c.person_name || c.chat_name || 'Telegram alert';
             for (const n of [c.person_name, c.chat_name]) {
                 if (n && !isInvalidName(n) && !isOpaqueName(n, c.chat_jid)) return n;
             }
@@ -3134,7 +3197,7 @@
             for (const c of items) {
                 const label = chatLabel(c);
                 const dirLabel = c.direction === 'they_owe' ? 'They owe' : 'You owe';
-                const src = c.source === 'inbox' ? 'Inbox' : dirLabel;
+                const src = c.source === 'inbox' ? 'Inbox' : (c.source === 'telegram' ? 'Alert' : dirLabel);
                 const rem = c.reminder_at ? formatReminderTime(c.reminder_at) : '';
                 html += `<div class="commitment-card" id="card-${escAttr(c.id)}">
                     <div class="commitment-top">
@@ -3378,7 +3441,7 @@
             document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
             el.classList.add('active');
             currentTab = tab;
-            loadDashboard();
+            loadDashboard(false);
         }
 
         // ── Search ──
@@ -3465,6 +3528,106 @@
             updateGreeting();
         }
 
+        async function loadAlertsSettings() {
+            try {
+                const s = await api('/api/settings/alerts');
+                const urlEl = document.getElementById('alerts-url');
+                const enabledEl = document.getElementById('alerts-enabled');
+                const pollEl = document.getElementById('alerts-poll-seconds');
+                const statusEl = document.getElementById('alerts-status');
+                if (urlEl) urlEl.value = s.url || s.default_url || '';
+                if (enabledEl) enabledEl.checked = s.enabled !== false;
+                if (pollEl) pollEl.value = s.poll_seconds || 60;
+                if (statusEl) {
+                    statusEl.textContent = s.has_token
+                        ? 'Configured — polling ' + (s.url || s.default_url || '')
+                        : 'Add ALERT_API_TOKEN below (Bearer auth — separate from PowerBI ?token=)';
+                }
+            } catch (e) {}
+        }
+
+        async function saveAlertsSettings() {
+            const msg = document.getElementById('alerts-msg');
+            const body = {
+                url: (document.getElementById('alerts-url') || {}).value?.trim() || '',
+                enabled: (document.getElementById('alerts-enabled') || {}).checked,
+                poll_seconds: parseInt((document.getElementById('alerts-poll-seconds') || {}).value, 10) || 60
+            };
+            const token = (document.getElementById('alerts-token') || {}).value?.trim();
+            if (token) body.token = token;
+            try {
+                await api('/api/settings/alerts', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify(body)
+                });
+                const tokenEl = document.getElementById('alerts-token');
+                if (tokenEl) tokenEl.value = '';
+                msg.textContent = 'Alerts settings saved';
+                msg.style.color = 'var(--growth)';
+                msg.style.display = 'block';
+                loadAlertsSettings();
+            } catch (e) {
+                msg.textContent = 'Error: ' + e.message;
+                msg.style.color = 'var(--danger)';
+                msg.style.display = 'block';
+            }
+        }
+
+        async function testAlertsHealth() {
+            const msg = document.getElementById('alerts-msg');
+            const url = (document.getElementById('alerts-url') || {}).value?.trim();
+            try {
+                const r = await api('/api/settings/alerts/test', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({url})
+                });
+                msg.textContent = r.ok ? 'Health check OK' : ('Failed: ' + (r.error || 'unknown'));
+                msg.style.color = r.ok ? 'var(--growth)' : 'var(--danger)';
+                msg.style.display = 'block';
+            } catch (e) {
+                msg.textContent = 'Error: ' + e.message;
+                msg.style.color = 'var(--danger)';
+                msg.style.display = 'block';
+            }
+        }
+
+        async function pollAlertsNow() {
+            const msg = document.getElementById('alerts-msg');
+            try {
+                const r = await api('/api/settings/alerts/poll', {method: 'POST'});
+                const n = r.status && r.status.last_fetched != null ? r.status.last_fetched : 0;
+                msg.textContent = r.ok ? ('Poll OK — fetched ' + n + ' alert(s)') : ('Poll failed: ' + (r.error || 'unknown'));
+                msg.style.color = r.ok ? 'var(--growth)' : 'var(--danger)';
+                msg.style.display = 'block';
+                if (r.ok && n > 0) loadCommitments();
+            } catch (e) {
+                msg.textContent = 'Error: ' + e.message;
+                msg.style.color = 'var(--danger)';
+                msg.style.display = 'block';
+            }
+        }
+
+        async function backfillAlerts() {
+            const msg = document.getElementById('alerts-msg');
+            msg.textContent = 'Pulling all pending alerts…';
+            msg.style.color = 'var(--ink-secondary)';
+            msg.style.display = 'block';
+            try {
+                const r = await api('/api/settings/alerts/backfill', {method: 'POST'});
+                const n = r.delivered != null ? r.delivered : 0;
+                msg.textContent = r.ok
+                    ? (n > 0 ? ('Pulled ' + n + ' alert(s) into WhatsApp + Inbox') : 'No pending alerts on Railway (queue empty)')
+                    : ('Backfill failed: ' + (r.error || 'unknown'));
+                msg.style.color = r.ok ? 'var(--growth)' : 'var(--danger)';
+                if (r.ok && n > 0) loadCommitments();
+            } catch (e) {
+                msg.textContent = 'Error: ' + e.message;
+                msg.style.color = 'var(--danger)';
+            }
+        }
+
         async function updateApiKey() {
             const input = document.getElementById('settings-api-key');
             const btn = document.getElementById('settings-api-key-btn');
@@ -3524,6 +3687,7 @@
                 }
             }
             loadDebugInfo();
+            loadAlertsSettings();
         }
         function closeSettings() { document.getElementById('settings-overlay').classList.remove('active'); }
 
@@ -3565,6 +3729,18 @@
                         <span class="settings-row-label">Uptime</span>
                         <span class="settings-row-value">${d.uptime}</span>
                     </div>`;
+
+                const al = d.alerts || {};
+                html += `<div class="settings-row">
+                        <span class="settings-row-label">${dot(al.configured && al.enabled)}Railway alerts</span>
+                        <span class="settings-row-value">${al.configured ? (al.enabled ? 'Polling' : 'Disabled') : 'Not configured'}${al.last_fetched != null && al.last_fetched > 0 ? ', last batch ' + al.last_fetched : ''}</span>
+                    </div>`;
+                if (al.last_error) {
+                    html += `<div class="settings-row" style="color: var(--danger);">
+                        <span class="settings-row-label">Alerts error</span>
+                        <span class="settings-row-value" style="font-size:11px;">${escapeHtml(al.last_error)}</span>
+                    </div>`;
+                }
 
                 if (ex.last_error) {
                     let errAgo = '';
@@ -3651,7 +3827,7 @@
         // ── Auto-refresh ──
         setInterval(() => {
             if (document.getElementById('screen-main').classList.contains('active')) {
-                loadDashboard();
+                loadDashboard(true);
             }
         }, 30000);
 
@@ -3659,7 +3835,7 @@
         const bc = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('commit-sync') : null;
         function broadcastChange() { if (bc) bc.postMessage('refresh'); }
         if (bc) bc.onmessage = () => {
-            if (document.getElementById('screen-main').classList.contains('active')) loadDashboard();
+            if (document.getElementById('screen-main').classList.contains('active')) loadDashboard(true);
         };
 
         // ── Theme persistence ──
