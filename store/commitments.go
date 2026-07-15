@@ -29,7 +29,7 @@ type Commitment struct {
 	ResolvedBy  string     `json:"resolved_by"` // "user", "auto"
 	ReminderAt  *time.Time `json:"reminder_at,omitempty"`
 	Kind        string     `json:"kind"`   // commitment, todo, ask, note
-	Source      string     `json:"source"` // extracted, inbox
+	Source      string     `json:"source"` // extracted, inbox, telegram
 }
 
 const commitmentColumns = `id, chat_jid, chat_name, person_name, person_jid, title, context, direction,
@@ -47,6 +47,12 @@ type CommitmentGroup struct {
 func GenerateCommitmentID(chatJID, title, direction string) string {
 	h := sha256.Sum256([]byte(fmt.Sprintf("%s:%s:%s", chatJID, title, direction)))
 	return fmt.Sprintf("%x", h[:16])
+}
+
+func (db *DB) HasCommitment(id string) bool {
+	var n int
+	db.conn.QueryRow(`SELECT COUNT(*) FROM commitments WHERE id = ?`, id).Scan(&n)
+	return n > 0
 }
 
 func (db *DB) SaveCommitment(c *Commitment) error {
@@ -115,7 +121,34 @@ func (db *DB) SaveInboxCommitment(c *Commitment) error {
 }
 
 func (db *DB) GetInboxCommitments(status string) ([]*Commitment, error) {
-	return db.getCommitments(status, "inbox")
+	return db.getCommitmentsBySource(status, "inbox")
+}
+
+func (db *DB) GetTelegramAlerts(status string) ([]*Commitment, error) {
+	return db.getCommitmentsBySource(status, "telegram")
+}
+
+func (db *DB) getCommitmentsBySource(status, source string) ([]*Commitment, error) {
+	oneDayFromNow := time.Now().Add(24 * time.Hour).Unix()
+	query := `SELECT ` + commitmentColumns + ` FROM commitments WHERE source = ?`
+	var args []any
+	args = append(args, source)
+
+	if status == "open" {
+		query += " AND status = ? AND (reminder_at IS NULL OR reminder_at <= ?)"
+		args = append(args, status, oneDayFromNow)
+	} else if status != "" {
+		query += " AND status = ?"
+		args = append(args, status)
+	}
+	query += " ORDER BY favorited DESC, created_at DESC"
+
+	rows, err := db.conn.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanCommitments(rows)
 }
 
 func (db *DB) GetTodayCommitments() ([]*Commitment, error) {
@@ -430,6 +463,7 @@ type Stats struct {
 	Favorites int `json:"favorites"`
 	FollowUps int `json:"follow_ups"`
 	Inbox      int `json:"inbox"`
+	UBCares    int `json:"ubcares"`
 	ActOnToday int `json:"act_on_today"`
 }
 
@@ -458,6 +492,9 @@ func (db *DB) GetCommitmentStats() (*Stats, error) {
 	db.conn.QueryRow(`
 		SELECT COUNT(*) FROM commitments
 		WHERE source = 'inbox' AND status = 'open'`+snoozeFilter, oneDayFromNow).Scan(&s.Inbox)
+	db.conn.QueryRow(`
+		SELECT COUNT(*) FROM commitments
+		WHERE source = 'telegram' AND status = 'open'`+snoozeFilter, oneDayFromNow).Scan(&s.UBCares)
 	today, _ := db.GetActOnToday(5)
 	s.ActOnToday = len(today)
 	return s, nil
