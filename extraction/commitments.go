@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -257,7 +258,7 @@ func (e *Extractor) ProcessBatch(ctx context.Context) error {
 
 func (e *Extractor) extractFromChat(ctx context.Context, apiKey string, msgs []*store.Message, openCommitments []*store.Commitment) (*extractionResult, error) {
 	prompt := buildExtractionPrompt(msgs, openCommitments)
-	response, err := callOpenAI(ctx, apiKey, prompt)
+	response, err := Complete(ctx, apiKey, prompt, 8192)
 	if err != nil {
 		return nil, err
 	}
@@ -345,6 +346,10 @@ func groupMessagesByChat(msgs []*store.Message) map[string][]*store.Message {
 	grouped := make(map[string][]*store.Message)
 	for _, m := range msgs {
 		grouped[m.ChatJID] = append(grouped[m.ChatJID], m)
+	}
+	// The queue is read newest-first; the model needs each conversation in order.
+	for _, chat := range grouped {
+		sort.SliceStable(chat, func(i, j int) bool { return chat[i].Timestamp.Before(chat[j].Timestamp) })
 	}
 	return grouped
 }
@@ -445,8 +450,21 @@ func extractJSON(s string) string {
 		return "{\"commitments\":[],\"resolved\":[]}"
 	}
 	depth := 0
+	inString := false
 	for i := start; i < len(s); i++ {
+		// Braces inside quoted messages (":}") must not end the object early.
+		if inString {
+			switch s[i] {
+			case '\\':
+				i++
+			case '"':
+				inString = false
+			}
+			continue
+		}
 		switch s[i] {
+		case '"':
+			inString = true
 		case '{':
 			depth++
 		case '}':

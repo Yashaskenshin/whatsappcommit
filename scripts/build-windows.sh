@@ -2,7 +2,8 @@
 # build-windows.sh — Cross-compile Commit for Windows and package as .zip
 set -e
 
-VERSION="1.2.0"
+VERSION="$(sed -n 's/^const AppVersion = "\(.*\)"$/\1/p' server/server.go)"
+[[ -n "${VERSION}" ]] || { echo "ERROR: AppVersion not found (run from the repo root)"; exit 1; }
 APP_NAME="Commit"
 ZIP_NAME="Commit-${VERSION}-windows-amd64.zip"
 STAGING_DIR="/tmp/commit-windows-staging"
@@ -33,14 +34,14 @@ Quick Start:
   3. Follow the setup wizard (passcode, API key, WhatsApp QR)
 
 Requirements:
-  - A Claude API key from https://console.anthropic.com
+  - An OpenAI API key from https://platform.openai.com/api-keys
   - WhatsApp on your phone (for QR linking)
 
 Data is stored in: %USERPROFILE%\.commit\
 
 To stop Commit, close the terminal window or press Ctrl+C.
 
-For more info: https://github.com/mitensampat/commit
+For more info: https://github.com/Yashaskenshin/whatsappcommit
 README
 
 rm -f "${ZIP_NAME}"

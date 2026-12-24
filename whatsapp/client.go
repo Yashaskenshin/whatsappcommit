@@ -2,6 +2,7 @@ package whatsapp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -18,8 +19,8 @@ import (
 	"go.mau.fi/whatsmeow/types/events"
 	waLog "go.mau.fi/whatsmeow/util/log"
 
-	"github.com/msfoundry/commit/store"
 	"github.com/msfoundry/commit/alerts"
+	"github.com/msfoundry/commit/store"
 
 	_ "modernc.org/sqlite"
 )
@@ -122,11 +123,9 @@ func (c *Client) Connect(ctx context.Context) error {
 		}
 	} else {
 		if err := client.Connect(); err != nil {
+			// Keep going: the loops below must run once the network is back.
 			log.Printf("WhatsApp connect error: %v — retrying", err)
 			go c.reconnect(client)
-			<-ctx.Done()
-			client.Disconnect()
-			return nil
 		}
 	}
 
@@ -240,7 +239,11 @@ func (c *Client) reconnect(client *whatsmeow.Client) {
 		}
 
 		log.Printf("attempting WhatsApp reconnect...")
-		if err := client.Connect(); err != nil {
+		err := client.Connect()
+		if errors.Is(err, whatsmeow.ErrAlreadyConnected) {
+			return // whatsmeow's own auto-reconnect got there first
+		}
+		if err != nil {
 			log.Printf("reconnect failed: %v", err)
 			backoff = min(backoff*2, maxBackoff)
 			continue
@@ -453,14 +456,18 @@ func (c *Client) SendMessage(ctx context.Context, jid types.JID, text string) er
 }
 
 func (c *Client) Notify(text string) {
-	ownJID := c.GetOwnJID()
-	if ownJID.IsEmpty() {
-		return
-	}
-	selfJID := types.NewJID(ownJID.User, types.DefaultUserServer)
-	if err := c.SendMessage(c.appCtx, selfJID, text); err != nil {
+	if err := c.SendToSelf(c.appCtx, text); err != nil {
 		log.Printf("notify error: %v", err)
 	}
+}
+
+// SendToSelf messages the user's own chat and reports whether it went out.
+func (c *Client) SendToSelf(ctx context.Context, text string) error {
+	ownJID := c.GetOwnJID()
+	if ownJID.IsEmpty() {
+		return errors.New("WhatsApp is not linked")
+	}
+	return c.SendMessage(ctx, types.NewJID(ownJID.User, types.DefaultUserServer), text)
 }
 
 func (c *Client) SendWelcomeMessages(ctx context.Context, onStage func(stage string)) {
@@ -493,6 +500,23 @@ func (c *Client) isSelfChat(evt *events.Message) bool {
 		return true
 	}
 
+	return false
+}
+
+// isOwnChat reports whether jid is the user's message-yourself chat (phone or LID form).
+func (c *Client) isOwnChat(jid types.JID) bool {
+	c.mu.RLock()
+	client := c.wa
+	c.mu.RUnlock()
+	if client == nil || client.Store == nil {
+		return false
+	}
+	switch jid.Server {
+	case types.DefaultUserServer:
+		return client.Store.ID != nil && jid.User == client.Store.ID.User
+	case types.HiddenUserServer:
+		return !client.Store.LID.IsEmpty() && jid.User == client.Store.LID.User
+	}
 	return false
 }
 
@@ -623,7 +647,13 @@ func (c *Client) Logout() error {
 		c.wa = nil
 	}
 	c.connected = false
-	c.container = nil
+	if c.container != nil {
+		// Windows can't delete the session file while it is open.
+		if err := c.container.Close(); err != nil {
+			log.Printf("logout: close session db: %v", err)
+		}
+		c.container = nil
+	}
 
 	if err := c.db.MarkAllUnprocessedProcessed(); err != nil {
 		log.Printf("logout: clear message queue: %v", err)
@@ -633,9 +663,11 @@ func (c *Client) Logout() error {
 	}
 
 	dbPath := filepath.Join(c.dataDir, "whatsmeow.db")
-	os.Remove(dbPath)
-	os.Remove(dbPath + "-wal")
-	os.Remove(dbPath + "-shm")
+	for _, path := range []string{dbPath, dbPath + "-wal", dbPath + "-shm"} {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("remove WhatsApp session: %w", err)
+		}
+	}
 	return nil
 }
 
@@ -749,4 +781,3 @@ func (c *Client) handleHistorySync(evt *events.HistorySync) {
 		log.Printf("history sync: saved %d messages from %d conversations", count, len(conversations))
 	}
 }
-

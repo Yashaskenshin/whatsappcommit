@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -16,8 +17,23 @@ import (
 	"github.com/msfoundry/commit/store"
 )
 
+const (
+	pageSize = 50
+	maxPages = 20
+	// Above this many new alerts in one page, send a single summary message:
+	// WhatsApp treats bursts of messages as spam.
+	maxIndividual = 10
+)
+
+var (
+	ErrDisabled      = errors.New("alerts are disabled")
+	ErrNotConfigured = errors.New("alerts API token is not set")
+	ErrNotConnected  = errors.New("WhatsApp is not connected")
+)
+
+// Notifier delivers a message to the user's own WhatsApp chat.
 type Notifier interface {
-	Notify(text string)
+	SendToSelf(ctx context.Context, text string) error
 	IsConnected() bool
 }
 
@@ -37,11 +53,15 @@ type pendingResponse struct {
 }
 
 type Poller struct {
-	db       *store.DB
-	notify   Notifier
-	client   *http.Client
-	mu       sync.Mutex
-	runOnce  sync.Once
+	db      *store.DB
+	notify  Notifier
+	client  *http.Client
+	runOnce sync.Once
+
+	pollMu sync.Mutex      // one poll at a time
+	sent   map[string]bool // on WhatsApp but not saved yet; guarded by pollMu
+
+	mu       sync.Mutex // guards the status fields only, never held during I/O
 	lastPoll time.Time
 	lastOK   time.Time
 	lastErr  string
@@ -53,6 +73,7 @@ func NewPoller(db *store.DB, notify Notifier) *Poller {
 		db:     db,
 		notify: notify,
 		client: &http.Client{Timeout: 30 * time.Second},
+		sent:   map[string]bool{},
 	}
 }
 
@@ -77,27 +98,39 @@ func (p *Poller) Status() map[string]any {
 }
 
 func (p *Poller) configured() bool {
-	return p.baseURL() != "" && p.token() != ""
+	return p.BaseURL() != "" && p.HasToken()
 }
 
-func (p *Poller) baseURL() string {
-	if u := strings.TrimRight(strings.TrimSpace(os.Getenv("COMMIT_ALERTS_URL")), "/"); u != "" {
-		return u
-	}
-	if u := strings.TrimRight(strings.TrimSpace(os.Getenv("RAILWAY_ALERTS_URL")), "/"); u != "" {
+// BaseURL is the URL in use. Environment variables win over the saved setting.
+func (p *Poller) BaseURL() string {
+	if u := strings.TrimRight(strings.TrimSpace(envURL()), "/"); u != "" {
 		return u
 	}
 	return p.db.GetAlertsAPIURL()
 }
 
+func (p *Poller) HasToken() bool { return p.token() != "" }
+
 func (p *Poller) token() string {
-	if t := os.Getenv("COMMIT_ALERTS_TOKEN"); t != "" {
-		return t
-	}
-	if t := os.Getenv("RAILWAY_ALERTS_TOKEN"); t != "" {
+	if t := envToken(); t != "" {
 		return t
 	}
 	return p.db.GetAlertsAPIToken()
+}
+
+func envURL() string   { return firstEnv("COMMIT_ALERTS_URL", "RAILWAY_ALERTS_URL") }
+func envToken() string { return firstEnv("COMMIT_ALERTS_TOKEN", "RAILWAY_ALERTS_TOKEN") }
+
+// EnvOverride reports whether environment variables override the saved settings.
+func EnvOverride() bool { return envURL() != "" || envToken() != "" }
+
+func firstEnv(names ...string) string {
+	for _, n := range names {
+		if v := strings.TrimSpace(os.Getenv(n)); v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 func (p *Poller) Run(ctx context.Context) {
@@ -109,7 +142,9 @@ func (p *Poller) Run(ctx context.Context) {
 func (p *Poller) run(ctx context.Context) {
 	for {
 		interval := time.Duration(p.db.GetAlertsPollSeconds()) * time.Second
-		p.pollOnce(ctx)
+		if _, err := p.PollOnce(ctx); err != nil && !isIdle(err) {
+			log.Printf("alerts: %v", err)
+		}
 		select {
 		case <-ctx.Done():
 			return
@@ -118,87 +153,125 @@ func (p *Poller) run(ctx context.Context) {
 	}
 }
 
-func (p *Poller) PollOnce(ctx context.Context) error {
-	return p.pollOnce(ctx)
+// isIdle reports errors that just mean there is nothing to poll with yet.
+func isIdle(err error) bool {
+	return errors.Is(err, ErrDisabled) || errors.Is(err, ErrNotConfigured) || errors.Is(err, ErrNotConnected)
 }
 
-// PollAllPending drains the Railway pending queue (up to maxRounds × 100 alerts).
-func (p *Poller) PollAllPending(ctx context.Context, maxRounds int) (delivered int, err error) {
-	if maxRounds <= 0 {
-		maxRounds = 20
-	}
-	for round := 0; round < maxRounds; round++ {
-		if e := p.pollOnce(ctx); e != nil {
-			return delivered, e
+// PollOnce handles one page of pending alerts and returns how many were new.
+func (p *Poller) PollOnce(ctx context.Context) (int, error) {
+	_, delivered, err := p.pollPage(ctx)
+	return delivered, err
+}
+
+// PollAllPending drains the Railway pending queue, up to maxPages pages.
+func (p *Poller) PollAllPending(ctx context.Context) (int, error) {
+	total := 0
+	for i := 0; i < maxPages; i++ {
+		fetched, delivered, err := p.pollPage(ctx)
+		total += delivered
+		if err != nil {
+			return total, err
 		}
+		if fetched < pageSize {
+			break
+		}
+	}
+	return total, nil
+}
+
+func (p *Poller) pollPage(ctx context.Context) (fetched, delivered int, err error) {
+	switch {
+	case !p.db.AlertsAPIEnabled():
+		return 0, 0, ErrDisabled
+	case !p.configured():
+		return 0, 0, ErrNotConfigured
+	case !p.notify.IsConnected():
+		return 0, 0, ErrNotConnected
+	}
+
+	p.pollMu.Lock()
+	defer p.pollMu.Unlock()
+
+	defer func() {
 		p.mu.Lock()
-		n := p.lastN
-		p.mu.Unlock()
-		if n == 0 {
-			break
+		defer p.mu.Unlock()
+		p.lastPoll = time.Now()
+		p.lastN = fetched
+		if err != nil {
+			p.lastErr = err.Error()
+			return
 		}
-		delivered += n
-		if n < 100 {
-			break
-		}
-	}
-	return delivered, nil
-}
-
-func (p *Poller) pollOnce(ctx context.Context) error {
-	p.mu.Lock()
-	p.lastPoll = time.Now()
-	p.mu.Unlock()
-
-	if !p.db.AlertsAPIEnabled() || !p.configured() {
-		return nil
-	}
-	if !p.notify.IsConnected() {
-		return nil
-	}
+		p.lastErr = ""
+		p.lastOK = p.lastPoll
+	}()
 
 	alerts, err := p.fetchPending(ctx)
-	p.mu.Lock()
-	defer p.mu.Unlock()
 	if err != nil {
-		p.lastErr = err.Error()
-		return err
+		return 0, 0, err
 	}
-	p.lastErr = ""
-	p.lastOK = time.Now()
-	p.lastN = len(alerts)
-
-	if len(alerts) == 0 {
-		return nil
+	ackIDs, delivered, err := p.deliver(ctx, alerts)
+	// Ack what did get through even if a later alert failed.
+	if len(ackIDs) > 0 {
+		if ackErr := p.ack(ctx, ackIDs); ackErr != nil && err == nil {
+			err = ackErr
+		}
 	}
+	return len(alerts), delivered, err
+}
 
-	var ackIDs []string
+// deliver sends each new alert to WhatsApp and then files it in the dashboard.
+// Only alerts that did both are returned for acking; the rest stay pending on
+// Railway and are retried on the next poll.
+func (p *Poller) deliver(ctx context.Context, alerts []Alert) (ackIDs []string, delivered int, err error) {
+	var fresh []Alert
+	inPage := map[string]bool{}
 	for _, a := range alerts {
-		if a.ID == "" {
+		switch {
+		case a.ID == "" || inPage[a.ID]:
+		case p.db.HasCommitment(a.ID):
+			ackIDs = append(ackIDs, a.ID) // an earlier ack was lost
+		default:
+			fresh = append(fresh, a)
+		}
+		inPage[a.ID] = true
+	}
+
+	var unsent []Alert
+	for _, a := range fresh {
+		if !p.sent[a.ID] {
+			unsent = append(unsent, a)
+		}
+	}
+	if len(unsent) > maxIndividual {
+		if err := p.notify.SendToSelf(ctx, FormatDigest(unsent)); err != nil {
+			return ackIDs, 0, fmt.Errorf("send to WhatsApp: %w", err)
+		}
+		for _, a := range unsent {
+			p.sent[a.ID] = true
+		}
+	}
+
+	for _, a := range fresh {
+		if !p.sent[a.ID] {
+			if sendErr := p.notify.SendToSelf(ctx, FormatWhatsApp(a)); sendErr != nil {
+				return ackIDs, delivered, fmt.Errorf("send to WhatsApp: %w", sendErr)
+			}
+			p.sent[a.ID] = true
+		}
+		if saveErr := saveTelegramAlert(p.db, a); saveErr != nil {
+			err = fmt.Errorf("save alert %s: %w", a.ID, saveErr)
 			continue
 		}
-		seen := p.db.HasCommitment(a.ID)
-		if !seen {
-			if err := saveTelegramAlert(p.db, a); err != nil {
-				log.Printf("alerts: save %s: %v", a.ID, err)
-				continue
-			}
-			p.notify.Notify(FormatWhatsApp(a))
-		}
+		delete(p.sent, a.ID)
 		ackIDs = append(ackIDs, a.ID)
+		delivered++
 	}
-
-	if len(ackIDs) > 0 {
-		if err := p.ack(ctx, ackIDs); err != nil {
-			p.lastErr = err.Error()
-			return err
-		}
-	}
-	return nil
+	return ackIDs, delivered, err
 }
 
 func (p *Poller) fetchPending(ctx context.Context) ([]Alert, error) {
-	url := p.baseURL() + "/api/alerts/pending?limit=50"
+	url := fmt.Sprintf("%s/api/alerts/pending?limit=%d", p.BaseURL(), pageSize)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
@@ -212,7 +285,7 @@ func (p *Poller) fetchPending(ctx context.Context) ([]Alert, error) {
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	if err != nil {
 		return nil, err
 	}
@@ -235,7 +308,7 @@ func (p *Poller) ack(ctx context.Context, ids []string) error {
 	if err != nil {
 		return err
 	}
-	url := p.baseURL() + "/api/alerts/ack"
+	url := p.BaseURL() + "/api/alerts/ack"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
 	if err != nil {
 		return err
@@ -290,6 +363,34 @@ func FormatWhatsApp(a Alert) string {
 	return line
 }
 
+// FormatDigest lists many alerts in one message; the dashboard has the full text.
+func FormatDigest(alerts []Alert) string {
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "🔔 %d new alerts (full text in the UB Cares tab):", len(alerts))
+	for _, a := range alerts {
+		title := []rune(strings.Join(strings.Fields(a.Title), " "))
+		if len(title) > 100 {
+			title = append(title[:100], '…')
+		}
+		project := strings.TrimSpace(a.Project)
+		if project == "" {
+			project = "alert"
+		}
+		fmt.Fprintf(&sb, "\n%s %s: %s", severityIcon(a.Severity), project, string(title))
+	}
+	return sb.String()
+}
+
+// parseCreatedAt accepts ISO 8601, treating a missing zone as UTC. Zero if unparseable.
+func parseCreatedAt(s string) time.Time {
+	for _, layout := range []string{time.RFC3339, "2006-01-02T15:04:05"} {
+		if t, err := time.Parse(layout, strings.TrimSpace(s)); err == nil {
+			return t
+		}
+	}
+	return time.Time{}
+}
+
 func severityIcon(severity string) string {
 	switch strings.ToLower(severity) {
 	case "critical":
@@ -328,18 +429,24 @@ func saveTelegramAlert(db *store.DB, a Alert) error {
 		title = "Alert"
 	}
 	text := strings.TrimSpace(a.Text)
+	createdAt := parseCreatedAt(a.CreatedAt) // zero falls back to now
+	sourceTime := ""
+	if !createdAt.IsZero() {
+		sourceTime = createdAt.Local().Format("Jan 2, 3:04 PM")
+	}
 	return db.SaveCommitment(&store.Commitment{
-		ID:          a.ID,
-		ChatJID:     "telegram-alerts",
-		ChatName:    project,
-		PersonName:  project,
-		Title:       title,
-		Context:     text,
-		Direction:   "you_owe",
-		SourceQuote: text,
-		Status:      "open",
-		Kind:        kind,
-		Source:      "telegram",
-		ResolvedBy:  "user",
+		ID:         a.ID,
+		ChatJID:    "telegram-alerts",
+		ChatName:   project,
+		PersonName: project,
+		Title:      title,
+		Context:    text,
+		Direction:  "you_owe",
+		SourceTime: sourceTime,
+		CreatedAt:  createdAt,
+		Status:     "open",
+		Kind:       kind,
+		Source:     "telegram",
+		ResolvedBy: "user",
 	})
 }

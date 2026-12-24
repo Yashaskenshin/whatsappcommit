@@ -9,23 +9,23 @@ import (
 )
 
 type Commitment struct {
-	ID          string    `json:"id"`
-	ChatJID     string    `json:"chat_jid"`
-	ChatName    string    `json:"chat_name"`
-	PersonName  string    `json:"person_name"`
-	PersonJID   string    `json:"person_jid"`
-	Title       string    `json:"title"`
-	Context     string    `json:"context"`
-	Direction   string    `json:"direction"` // "you_owe" or "they_owe"
-	SourceQuote string    `json:"source_quote"`
-	SourceTime  string    `json:"source_time"`
-	MessageID   string    `json:"message_id"`
-	Status      string    `json:"status"` // "open", "resolved", "dismissed", "snoozed"
-	DueHint     string    `json:"due_hint"`
-	CreatedAt   time.Time `json:"created_at"`
+	ID          string     `json:"id"`
+	ChatJID     string     `json:"chat_jid"`
+	ChatName    string     `json:"chat_name"`
+	PersonName  string     `json:"person_name"`
+	PersonJID   string     `json:"person_jid"`
+	Title       string     `json:"title"`
+	Context     string     `json:"context"`
+	Direction   string     `json:"direction"` // "you_owe" or "they_owe"
+	SourceQuote string     `json:"source_quote"`
+	SourceTime  string     `json:"source_time"`
+	MessageID   string     `json:"message_id"`
+	Status      string     `json:"status"` // "open", "resolved", "dismissed", "snoozed"
+	DueHint     string     `json:"due_hint"`
+	CreatedAt   time.Time  `json:"created_at"`
 	ResolvedAt  *time.Time `json:"resolved_at,omitempty"`
-	IsGroup     bool      `json:"is_group"`
-	Favorited   bool      `json:"favorited"`
+	IsGroup     bool       `json:"is_group"`
+	Favorited   bool       `json:"favorited"`
 	ResolvedBy  string     `json:"resolved_by"` // "user", "auto"
 	ReminderAt  *time.Time `json:"reminder_at,omitempty"`
 	Kind        string     `json:"kind"`   // commitment, todo, ask, note
@@ -362,7 +362,7 @@ func (db *DB) GetFavoritesView() (*FavoritesView, error) {
 	thirtyDaysAgo := time.Now().Add(-30 * 24 * time.Hour).Unix()
 
 	rows, err := db.conn.Query(`
-		SELECT `+commitmentColumns+`
+		SELECT ` + commitmentColumns + `
 		FROM commitments
 		WHERE (favorited = 1 OR chat_jid IN (SELECT chat_jid FROM favorite_chats))
 			AND status = 'open'
@@ -412,6 +412,9 @@ func groupCommitments(commitments []*Commitment) []*CommitmentGroup {
 		if key == "" {
 			key = c.PersonName
 		}
+		if c.Source == "telegram" {
+			key += ":" + c.PersonName // all alerts share one chat_jid; group them by project
+		}
 		g, ok := groupMap[key]
 		if !ok {
 			displayName := PickDisplayName(c.ChatJID, c.PersonName, c.ChatName)
@@ -456,12 +459,12 @@ func (db *DB) GetFavoritesCount() int {
 }
 
 type Stats struct {
-	Open      int `json:"open"`
-	YouOwe    int `json:"you_owe"`
-	TheyOwe   int `json:"they_owe"`
-	Resolved  int `json:"resolved"`
-	Favorites int `json:"favorites"`
-	FollowUps int `json:"follow_ups"`
+	Open       int `json:"open"`
+	YouOwe     int `json:"you_owe"`
+	TheyOwe    int `json:"they_owe"`
+	Resolved   int `json:"resolved"`
+	Favorites  int `json:"favorites"`
+	FollowUps  int `json:"follow_ups"`
 	Inbox      int `json:"inbox"`
 	UBCares    int `json:"ubcares"`
 	ActOnToday int `json:"act_on_today"`
@@ -471,17 +474,18 @@ func (db *DB) GetCommitmentStats() (*Stats, error) {
 	s := &Stats{}
 	var err error
 	oneDayFromNow := time.Now().Add(24 * time.Hour).Unix()
+	// These four label tabs that list only chat commitments; inbox and alerts have their own counts.
 	snoozeFilter := " AND (reminder_at IS NULL OR reminder_at <= ?)"
-	if err = db.conn.QueryRow("SELECT COUNT(*) FROM commitments WHERE status = 'open'"+snoozeFilter, oneDayFromNow).Scan(&s.Open); err != nil {
+	if err = db.conn.QueryRow("SELECT COUNT(*) FROM commitments WHERE source = 'extracted' AND status = 'open'"+snoozeFilter, oneDayFromNow).Scan(&s.Open); err != nil {
 		return nil, err
 	}
-	if err = db.conn.QueryRow("SELECT COUNT(*) FROM commitments WHERE status = 'open' AND direction = 'you_owe'"+snoozeFilter, oneDayFromNow).Scan(&s.YouOwe); err != nil {
+	if err = db.conn.QueryRow("SELECT COUNT(*) FROM commitments WHERE source = 'extracted' AND status = 'open' AND direction = 'you_owe'"+snoozeFilter, oneDayFromNow).Scan(&s.YouOwe); err != nil {
 		return nil, err
 	}
-	if err = db.conn.QueryRow("SELECT COUNT(*) FROM commitments WHERE status = 'open' AND direction = 'they_owe'"+snoozeFilter, oneDayFromNow).Scan(&s.TheyOwe); err != nil {
+	if err = db.conn.QueryRow("SELECT COUNT(*) FROM commitments WHERE source = 'extracted' AND status = 'open' AND direction = 'they_owe'"+snoozeFilter, oneDayFromNow).Scan(&s.TheyOwe); err != nil {
 		return nil, err
 	}
-	if err = db.conn.QueryRow("SELECT COUNT(*) FROM commitments WHERE status = 'resolved'").Scan(&s.Resolved); err != nil {
+	if err = db.conn.QueryRow("SELECT COUNT(*) FROM commitments WHERE source = 'extracted' AND status = 'resolved'").Scan(&s.Resolved); err != nil {
 		return nil, err
 	}
 	db.conn.QueryRow(`
@@ -581,6 +585,17 @@ func (db *DB) ClearReminder(id string) error {
 	return err
 }
 
+// InboxMessageCaptured reports whether this exact self-message was already turned
+// into an inbox item, in any status, so finished items aren't recreated on restart.
+func (db *DB) InboxMessageCaptured(title string, sentAt time.Time) bool {
+	var count int
+	db.conn.QueryRow(`
+		SELECT COUNT(*) FROM commitments
+		WHERE source = 'inbox' AND created_at = ? AND lower(title) = ?`,
+		sentAt.Unix(), strings.ToLower(strings.TrimSpace(title))).Scan(&count)
+	return count > 0
+}
+
 func (db *DB) InboxTitleExists(title string) bool {
 	title = strings.TrimSpace(strings.ToLower(title))
 	if title == "" {
@@ -636,6 +651,7 @@ func (db *DB) GetActOnToday(limit int) ([]*Commitment, error) {
 			FROM commitments
 			WHERE status = 'open'
 				AND direction = 'you_owe'
+				AND source != 'telegram'
 				AND created_at < ?
 				AND (reminder_at IS NULL OR reminder_at <= ?)
 			ORDER BY created_at ASC

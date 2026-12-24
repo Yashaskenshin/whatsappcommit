@@ -1,7 +1,6 @@
 package server
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"embed"
@@ -13,12 +12,12 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
-	"strings"
 
-	"github.com/msfoundry/commit/extraction"
 	"github.com/msfoundry/commit/alerts"
+	"github.com/msfoundry/commit/extraction"
 	"github.com/msfoundry/commit/store"
 	"github.com/msfoundry/commit/whatsapp"
 
@@ -26,19 +25,19 @@ import (
 	waTypes "go.mau.fi/whatsmeow/types"
 )
 
-const AppVersion = "1.4.0"
+const AppVersion = "1.5.0"
 
 //go:embed static
 var staticFS embed.FS
 
 type Server struct {
-	db           *store.DB
-	wa           *whatsapp.Client
-	extractor    *extraction.Extractor
-	port         int
-	mux          *http.ServeMux
-	sessions     sync.Map // token -> expiry time
-	startedAt    time.Time
+	db            *store.DB
+	wa            *whatsapp.Client
+	extractor     *extraction.Extractor
+	port          int
+	mux           *http.ServeMux
+	sessions      sync.Map // token -> expiry time
+	startedAt     time.Time
 	loginAttempts sync.Map // ip -> *loginThrottle
 }
 
@@ -296,7 +295,7 @@ func (s *Server) handleVersion(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
-	hasKey := s.db.GetAPIKey() != ""
+	hasKey := s.db.HasAPIKey()
 	hasSession := s.wa.HasSession()
 	connected := s.wa.IsConnected()
 	hasPasscode := s.db.HasPasscode()
@@ -357,21 +356,8 @@ func (s *Server) handleValidateKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	req, _ := http.NewRequestWithContext(r.Context(), "POST", "https://api.openai.com/v1/chat/completions",
-		bytes.NewReader([]byte(`{"model":"gpt-4o","max_tokens":1,"messages":[{"role":"user","content":"hi"}]}`)))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+body.APIKey)
-
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		writeJSON(w, map[string]any{"valid": false, "error": "could not reach API"})
-		return
-	}
-	defer resp.Body.Close()
-	io.Copy(io.Discard, resp.Body)
-
-	if resp.StatusCode == 401 {
-		writeJSON(w, map[string]any{"valid": false, "error": "invalid API key"})
+	if err := extraction.ValidateKey(r.Context(), body.APIKey); err != nil {
+		writeJSON(w, map[string]any{"valid": false, "error": err.Error()})
 		return
 	}
 	writeJSON(w, map[string]any{"valid": true})
@@ -605,6 +591,9 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 		"resolved":           stats.Resolved,
 		"favorites":          stats.Favorites,
 		"follow_ups":         stats.FollowUps,
+		"inbox":              stats.Inbox,
+		"ubcares":            stats.UBCares,
+		"act_on_today":       stats.ActOnToday,
 		"total_messages":     totalMsgs,
 		"processed_messages": processedMsgs,
 	})
@@ -751,14 +740,14 @@ func (s *Server) handleExtractionFilter(w http.ResponseWriter, r *http.Request) 
 			tracked = []*store.TrackedChat{}
 		}
 		writeJSON(w, map[string]any{
-			"mode":         s.db.GetExtractionFilter(),
-			"include_dms":  s.db.GetAllowlistIncludeDMs(),
-			"tracked":      tracked,
+			"mode":        s.db.GetExtractionFilter(),
+			"include_dms": s.db.GetAllowlistIncludeDMs(),
+			"tracked":     tracked,
 		})
 	case "POST":
 		var body struct {
-			Mode        string `json:"mode"`
-			IncludeDMs  *bool  `json:"include_dms"`
+			Mode       string `json:"mode"`
+			IncludeDMs *bool  `json:"include_dms"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			http.Error(w, "bad request", 400)
@@ -788,8 +777,8 @@ func (s *Server) handleSetReminder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		ID        string `json:"id"`
-		RemindAt  string `json:"remind_at"` // ISO 8601 or empty to clear
+		ID       string `json:"id"`
+		RemindAt string `json:"remind_at"` // ISO 8601 or empty to clear
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		http.Error(w, "bad request", 400)
@@ -807,7 +796,7 @@ func (s *Server) handleSetReminder(w http.ResponseWriter, r *http.Request) {
 	} else {
 		t, err := time.Parse(time.RFC3339, body.RemindAt)
 		if err != nil {
-			t, err = time.Parse("2006-01-02T15:04", body.RemindAt)
+			t, err = time.ParseInLocation("2006-01-02T15:04", body.RemindAt, time.Local)
 			if err != nil {
 				http.Error(w, "invalid remind_at format", 400)
 				return
@@ -909,12 +898,12 @@ func (s *Server) handleUserName(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleAlertsSettings(w http.ResponseWriter, r *http.Request) {
 	if r.Method == "GET" {
 		writeJSON(w, map[string]any{
-			"url":           s.db.GetAlertsAPIURL(),
-			"default_url":   store.DefaultAlertsAPIURL,
-			"enabled":       s.db.AlertsAPIEnabled(),
-			"poll_seconds":  s.db.GetAlertsPollSeconds(),
-			"has_token":     s.db.HasAlertsAPIToken(),
-			"configured":    s.db.HasAlertsAPIToken(),
+			"url":          s.wa.AlertPoller().BaseURL(),
+			"default_url":  store.DefaultAlertsAPIURL,
+			"enabled":      s.db.AlertsAPIEnabled(),
+			"poll_seconds": s.db.GetAlertsPollSeconds(),
+			"has_token":    s.wa.AlertPoller().HasToken(),
+			"env_override": alerts.EnvOverride(),
 		})
 		return
 	}
@@ -970,7 +959,7 @@ func (s *Server) handleAlertsTest(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewDecoder(r.Body).Decode(&body)
 	url := strings.TrimSpace(body.URL)
 	if url == "" {
-		url = s.db.GetAlertsAPIURL()
+		url = s.wa.AlertPoller().BaseURL()
 	}
 	if url == "" {
 		http.Error(w, "url required", 400)
@@ -988,13 +977,13 @@ func (s *Server) handleAlertsPoll(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", 405)
 		return
 	}
-	err := s.wa.AlertPoller().PollOnce(r.Context())
+	n, err := s.wa.AlertPoller().PollOnce(r.Context())
 	status := s.wa.AlertPoller().Status()
 	if err != nil {
 		writeJSON(w, map[string]any{"ok": false, "error": err.Error(), "status": status})
 		return
 	}
-	writeJSON(w, map[string]any{"ok": true, "status": status})
+	writeJSON(w, map[string]any{"ok": true, "delivered": n, "status": status})
 }
 
 func (s *Server) handleAlertsBackfill(w http.ResponseWriter, r *http.Request) {
@@ -1002,7 +991,7 @@ func (s *Server) handleAlertsBackfill(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", 405)
 		return
 	}
-	n, err := s.wa.AlertPoller().PollAllPending(r.Context(), 20)
+	n, err := s.wa.AlertPoller().PollAllPending(r.Context())
 	status := s.wa.AlertPoller().Status()
 	if err != nil {
 		writeJSON(w, map[string]any{"ok": false, "error": err.Error(), "delivered": n, "status": status})
