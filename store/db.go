@@ -169,6 +169,7 @@ func (db *DB) HasPasscode() bool {
 func (db *DB) SetPasscode(passcode string) error {
 	// Decrypt existing data with current key before switching
 	existingAPIKey := db.GetAPIKey()
+	existingAlertsToken := db.GetAlertsAPIToken()
 
 	hash, err := bcrypt.GenerateFromPassword([]byte(passcode), bcrypt.DefaultCost)
 	if err != nil {
@@ -191,6 +192,11 @@ func (db *DB) SetPasscode(passcode string) error {
 	if existingAPIKey != "" {
 		if err := db.SetAPIKey(existingAPIKey); err != nil {
 			return fmt.Errorf("re-encrypt api key: %w", err)
+		}
+	}
+	if existingAlertsToken != "" {
+		if err := db.SetAlertsAPIToken(existingAlertsToken); err != nil {
+			return fmt.Errorf("re-encrypt alerts token: %w", err)
 		}
 	}
 	return nil
@@ -275,8 +281,11 @@ func (db *DB) decrypt(stored string) (string, error) {
 	db.cryptoMu.RLock()
 	key := db.cryptoKey
 	db.cryptoMu.RUnlock()
-	if len(key) == 0 || len(stored) < 4 || stored[:4] != "enc:" {
-		return stored, nil
+	if len(stored) < 4 || stored[:4] != "enc:" {
+		return stored, nil // saved before encryption existed
+	}
+	if len(key) == 0 {
+		return "", fmt.Errorf("locked: passcode not entered yet")
 	}
 	data, err := hex.DecodeString(stored[4:])
 	if err != nil {
@@ -303,14 +312,21 @@ func (db *DB) decrypt(stored string) (string, error) {
 
 // API Key (encrypted at rest)
 
+// GetAPIKey returns "" while the database is locked, never the ciphertext:
+// callers send this value to the API as a bearer token.
 func (db *DB) GetAPIKey() string {
-	stored := db.GetSetting("api_key")
-	if stored == "" {
-		return ""
-	}
-	decrypted, err := db.decrypt(stored)
+	return db.getSecret("api_key")
+}
+
+// HasAPIKey reports whether a key is saved, even if it can't be read until unlock.
+func (db *DB) HasAPIKey() bool {
+	return db.GetSetting("api_key") != ""
+}
+
+func (db *DB) getSecret(setting string) string {
+	decrypted, err := db.decrypt(db.GetSetting(setting))
 	if err != nil {
-		return stored
+		return ""
 	}
 	return decrypted
 }

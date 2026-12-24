@@ -27,15 +27,7 @@ func (db *DB) SetAlertsAPIURL(url string) error {
 }
 
 func (db *DB) GetAlertsAPIToken() string {
-	stored := db.GetSetting("alerts_api_token")
-	if stored == "" {
-		return ""
-	}
-	decrypted, err := db.decrypt(stored)
-	if err != nil {
-		return stored
-	}
-	return decrypted
+	return db.getSecret("alerts_api_token")
 }
 
 func (db *DB) SetAlertsAPIToken(token string) error {

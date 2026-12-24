@@ -13,7 +13,8 @@
 #   --skip-notarize    Sign but skip notarization
 set -e
 
-VERSION="1.2.0"
+VERSION="$(sed -n 's/^const AppVersion = "\(.*\)"$/\1/p' server/server.go)"
+[[ -n "${VERSION}" ]] || { echo "ERROR: AppVersion not found (run from the repo root)"; exit 1; }
 APP_NAME="Commit"
 BUNDLE_ID="com.msfoundry.commit"
 DMG_NAME="Commit-${VERSION}.dmg"

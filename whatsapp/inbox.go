@@ -114,7 +114,7 @@ func (c *Client) handleInboxText(ctx context.Context, chat types.JID, text strin
 		}
 	}
 
-	if c.db.InboxTitleExists(title) {
+	if c.db.InboxMessageCaptured(title, msgTime) || c.db.InboxTitleExists(title) {
 		return true
 	}
 
@@ -351,8 +351,8 @@ func (c *Client) backfillInboxCapture(ctx context.Context) {
 			continue
 		}
 		jid, err := types.ParseJID(m.ChatJID)
-		if err != nil {
-			continue
+		if err != nil || !c.isOwnChat(jid) {
+			continue // sent to someone else: not a note to self, and must never be replied to
 		}
 		recent := time.Since(m.Timestamp) < 15*time.Minute
 		if c.handleInboxText(ctx, jid, m.Content, m.Timestamp, recent) {

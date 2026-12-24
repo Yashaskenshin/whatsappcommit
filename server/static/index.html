@@ -637,7 +637,8 @@
         }
 
         .tab {
-            padding: 10px 16px;
+            white-space: nowrap;
+            padding: 10px 8px;
             font-size: 13px;
             font-weight: 500;
             color: var(--ink-tertiary);
@@ -648,7 +649,7 @@
             transition: all 0.15s;
             display: flex;
             align-items: center;
-            gap: 6px;
+            gap: 5px;
             background: none;
             border-top: none;
             border-left: none;
@@ -1733,7 +1734,7 @@
                             </div>
                             <div class="onboarding-feature-text">
                                 <h4>Extracts automatically</h4>
-                                <p>Uses Claude to find who promised what, with the original quote.</p>
+                                <p>Uses OpenAI to find who promised what, with the original quote.</p>
                             </div>
                         </div>
                         <div class="onboarding-feature">
@@ -1755,7 +1756,7 @@
                     </div>
                     <div class="onboarding-title">Your data stays yours</div>
                     <div class="onboarding-desc">
-                        Commit runs entirely on your machine. Messages are decrypted locally and stored in a local database. Message content is sent to the Claude API for commitment analysis — Anthropic does not train on API inputs. No cloud storage. No telemetry.
+                        Commit runs entirely on your machine. Messages are decrypted locally and stored in a local database. Message content is sent to the OpenAI API for commitment analysis — by default OpenAI does not train on API data. No cloud storage. No telemetry.
                     </div>
                 </div>
 
@@ -1810,10 +1811,6 @@
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
                 </button>
                 <div class="setup-note" id="passcode-error" style="color: var(--danger); display: none;"></div>
-                <div class="setup-note">
-                    <a href="#" id="skip-passcode" style="color: var(--ink-tertiary);">Skip for now</a>
-                    <span style="display: block; margin-top: 4px; font-size: 11px; color: var(--ink-faint);">Without a passcode, anyone on this computer can access your data.</span>
-                </div>
             </div>
         </div>
     </div>
@@ -1825,17 +1822,17 @@
             <div class="setup-tagline">Stay on top of things.</div>
             <div class="setup-card">
                 <div class="setup-step-label">Step 2 of 3</div>
-                <div class="setup-step-title">Claude API Key</div>
+                <div class="setup-step-title">OpenAI API Key</div>
                 <div class="setup-step-desc">
-                    Commit uses Claude to understand your conversations and extract commitments. Your key stays local — nothing leaves your machine except API calls.
+                    Commit uses OpenAI to understand your conversations and extract commitments. Your key stays local — nothing leaves your machine except API calls.
                 </div>
-                <input type="password" class="setup-input" id="api-key-input" placeholder="sk-ant-api03-..." />
+                <input type="password" class="setup-input" id="api-key-input" placeholder="sk-..." />
                 <button class="btn-primary" id="setup-btn">
                     Continue
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
                 </button>
                 <div class="setup-note">
-                    Get your key from <a href="https://console.anthropic.com" target="_blank">console.anthropic.com</a>. It's stored locally and never shared.
+                    Get your key from <a href="https://platform.openai.com/api-keys" target="_blank">platform.openai.com</a>. It's stored locally and never shared.
                 </div>
             </div>
         </div>
@@ -1892,7 +1889,7 @@
                     <span>Ready to go</span>
                 </div>
             </div>
-            <div style="margin-top: 24px; font-size: 11px; color: var(--ink-faint); line-height: 1.5;">Your recent messages will be sent to the Claude API for analysis. This uses your API key and may incur usage costs.</div>
+            <div style="margin-top: 24px; font-size: 11px; color: var(--ink-faint); line-height: 1.5;">Your recent messages will be sent to the OpenAI API for analysis. This uses your API key and may incur usage costs.</div>
         </div>
     </div>
 
@@ -1951,7 +1948,7 @@
             <div class="content-inner" id="commitments-container"></div>
         </div>
 
-        <div class="footer">v1.1.2 by <a href="https://x.com/miten" target="_blank" style="color: inherit; text-decoration: none;">MS Foundry</a></div>
+        <div class="footer"><span id="app-version"></span> by <a href="https://x.com/miten" target="_blank" style="color: inherit; text-decoration: none;">MS Foundry</a></div>
     </div>
 
     <!-- ══════ Settings Overlay ══════ -->
@@ -1985,7 +1982,7 @@
             <div class="settings-group">
                 <div class="settings-group-title">Telegram alerts (Railway)</div>
                 <div class="settings-row" style="flex-direction: column; align-items: flex-start; gap: 8px;">
-                    <span class="settings-row-label">Pull Telegram alerts into WhatsApp + Inbox</span>
+                    <span class="settings-row-label">Pull Telegram alerts into WhatsApp + UB Cares tab</span>
                     <div style="font-size: 11px; color: var(--ink-tertiary); line-height: 1.5;">
                         Base URL only (not PowerBI). Commit calls <code style="background: var(--surface-sunken); padding: 1px 4px; border-radius: 3px;">/api/alerts/pending</code> and <code style="background: var(--surface-sunken); padding: 1px 4px; border-radius: 3px;">/api/alerts/ack</code> with Bearer <code style="background: var(--surface-sunken); padding: 1px 4px; border-radius: 3px;">ALERT_API_TOKEN</code>.
                     </div>
@@ -2196,11 +2193,13 @@
 
         async function routeToApp() {
             const status = await api('/api/status');
-            if (status.state === 'ready') {
+            // 'connecting' has a saved session: starting a QR login would replace it.
+            if (status.state === 'ready' || status.state === 'connecting') {
                 goToScreen('screen-main');
                 loadUserName();
                 loadDashboard();
-            } else if (status.state === 'needs_login' || status.state === 'connecting') {
+                refreshConnectionStatus();
+            } else if (status.state === 'needs_login') {
                 goToScreen('screen-qr');
                 startQRLogin();
             } else if (status.state === 'needs_passcode') {
@@ -2255,12 +2254,6 @@
         // ── Auth: set passcode (first time) ──
         document.getElementById('passcode-btn').addEventListener('click', submitSetPasscode);
         document.getElementById('passcode-confirm').addEventListener('keydown', e => { if (e.key === 'Enter') submitSetPasscode(); });
-        document.getElementById('skip-passcode').addEventListener('click', async (e) => {
-            e.preventDefault();
-            goToScreen('screen-setup');
-            document.getElementById('api-key-input').focus();
-        });
-
         async function submitSetPasscode() {
             const input = document.getElementById('passcode-input');
             const confirm = document.getElementById('passcode-confirm');
@@ -2268,8 +2261,8 @@
             const passcode = input.value;
             const confirmed = confirm.value;
 
-            if (passcode.length < 4) {
-                err.textContent = 'Passcode must be at least 4 characters';
+            if (passcode.length < 6) {
+                err.textContent = 'Passcode must be at least 6 characters';
                 err.style.display = 'block';
                 input.focus();
                 return;
@@ -2541,7 +2534,13 @@
         }
         function escAttr(s) {
             if (!s) return '';
-            return esc(s).replace(/'/g, '&#39;').replace(/\\/g, '&#92;');
+            return esc(s).replace(/"/g, '&quot;').replace(/'/g, '&#39;').replace(/\\/g, '&#92;');
+        }
+        // For a quoted JS string inside an onclick="..." attribute. The browser decodes
+        // HTML entities before running the handler, so escAttr alone is not enough.
+        function escJs(s) {
+            if (!s) return '';
+            return escAttr(String(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/[\r\n\u2028\u2029]/g, ' '));
         }
 
         function showReply(commitmentId, chatJID) {
@@ -2553,8 +2552,8 @@
             if (area.classList.contains('hidden')) {
                 area.classList.remove('hidden');
                 area.innerHTML = `<div class="reply-input-row">
-                    <textarea class="reply-input" id="reply-text-${escAttr(commitmentId)}" placeholder="Type a reply..." rows="1" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();sendReply('${escAttr(commitmentId)}','${escAttr(chatJID)}');}"></textarea>
-                    <button class="reply-send-btn" onclick="sendReply('${escAttr(commitmentId)}','${escAttr(chatJID)}')">Send</button>
+                    <textarea class="reply-input" id="reply-text-${escAttr(commitmentId)}" placeholder="Type a reply..." rows="1" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();sendReply('${escJs(commitmentId)}','${escJs(chatJID)}');}"></textarea>
+                    <button class="reply-send-btn" onclick="sendReply('${escJs(commitmentId)}','${escJs(chatJID)}')">Send</button>
                 </div>`;
                 document.getElementById('reply-text-' + commitmentId).focus();
             } else {
@@ -2583,8 +2582,8 @@
                 area.innerHTML = `<div class="reply-sent">
                     <span>Message sent</span>
                     <div class="reply-sent-actions">
-                        <button class="reply-done-btn" onclick="updateStatus('${escAttr(commitmentId)}','resolved')">Mark done</button>
-                        <button class="reply-dismiss-btn" onclick="closeReply('${escAttr(commitmentId)}')">Close</button>
+                        <button class="reply-done-btn" onclick="updateStatus('${escJs(commitmentId)}','resolved')">Mark done</button>
+                        <button class="reply-dismiss-btn" onclick="closeReply('${escJs(commitmentId)}')">Close</button>
                     </div>
                 </div>`;
             } catch (e) {
@@ -2733,12 +2732,12 @@
                 panel.innerHTML = filtered.map(c => {
                     const label = esc(c.chat_name) + (c.is_group ? ' <span style="color:var(--ink-faint)">(group)</span>' : '');
                     const pauseBtn = c.muted
-                        ? `<button class="topbar-btn" style="font-size:10px;padding:2px 8px;color:var(--accent)" onclick="toggleKnownMute('${escAttr(c.chat_jid)}','${escAttr(c.chat_name)}',false)">Resume</button>`
-                        : `<button class="topbar-btn" style="font-size:10px;padding:2px 8px" onclick="toggleKnownMute('${escAttr(c.chat_jid)}','${escAttr(c.chat_name)}',true)">Pause</button>`;
+                        ? `<button class="topbar-btn" style="font-size:10px;padding:2px 8px;color:var(--accent)" onclick="toggleKnownMute('${escJs(c.chat_jid)}','${escJs(c.chat_name)}',false)">Resume</button>`
+                        : `<button class="topbar-btn" style="font-size:10px;padding:2px 8px" onclick="toggleKnownMute('${escJs(c.chat_jid)}','${escJs(c.chat_name)}',true)">Pause</button>`;
                     const focusBtn = allowlist
                         ? (c.tracked
-                            ? `<button class="topbar-btn" style="font-size:10px;padding:2px 8px" onclick="toggleKnownTrack('${escAttr(c.chat_jid)}','${escAttr(c.chat_name)}',${c.is_group},false)">Unfocus</button>`
-                            : `<button class="topbar-btn" style="font-size:10px;padding:2px 8px" onclick="toggleKnownTrack('${escAttr(c.chat_jid)}','${escAttr(c.chat_name)}',${c.is_group},true)">Focus</button>`)
+                            ? `<button class="topbar-btn" style="font-size:10px;padding:2px 8px" onclick="toggleKnownTrack('${escJs(c.chat_jid)}','${escJs(c.chat_name)}',${c.is_group},false)">Unfocus</button>`
+                            : `<button class="topbar-btn" style="font-size:10px;padding:2px 8px" onclick="toggleKnownTrack('${escJs(c.chat_jid)}','${escJs(c.chat_name)}',${c.is_group},true)">Focus</button>`)
                         : '';
                     const status = c.muted ? '<span style="color:var(--danger);font-size:10px;margin-right:6px">paused</span>' : '';
                     return `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 12px;font-size:12px;border-bottom:1px solid var(--line);"><span>${status}${label}</span><span style="display:flex;gap:4px;flex-shrink:0">${focusBtn}${pauseBtn}</span></div>`;
@@ -2948,9 +2947,9 @@
                             ${c.context ? `<div class="commitment-context">${esc(c.context)}</div>` : ''}
                             ${c.source_quote ? `<div class="commitment-source">${chatSvg}<div class="source-text"><span class="source-quote">"${esc(c.source_quote)}"</span></div></div>` : ''}
                             <div class="commitment-actions followup-actions">
-                                <button class="action-btn" onclick="nudge('${escAttr(c.id)}','${escAttr(c.chat_jid)}')">Nudge</button>
-                                <button class="action-btn done" onclick="updateStatus('${escAttr(c.id)}','resolved')">Done</button>
-                                <button class="action-btn" onclick="updateStatus('${escAttr(c.id)}','dismissed')">Dismiss</button>
+                                ${c.source !== 'inbox' ? `<button class="action-btn" onclick="nudge('${escJs(c.id)}','${escJs(c.chat_jid)}')">Nudge</button>` : ''}
+                                <button class="action-btn done" onclick="updateStatus('${escJs(c.id)}','resolved')">Done</button>
+                                <button class="action-btn" onclick="updateStatus('${escJs(c.id)}','dismissed')">Dismiss</button>
                             </div>
                         </div>
                     </div>
@@ -2979,7 +2978,7 @@
                 area.innerHTML = `<div class="nudge-preview">
                     <textarea class="reply-input" id="nudge-text-${escAttr(id)}" rows="2">${esc(res.message)}</textarea>
                     <div style="display: flex; gap: 6px; margin-top: 6px;">
-                        <button class="reply-send-btn" onclick="sendNudge('${escAttr(id)}','${escAttr(chatJID)}')">Send</button>
+                        <button class="reply-send-btn" onclick="sendNudge('${escJs(id)}','${escJs(chatJID)}')">Send</button>
                         <button class="action-btn" onclick="document.getElementById('nudge-${escAttr(id)}').classList.add('hidden')">Cancel</button>
                     </div>
                 </div>`;
@@ -3022,6 +3021,11 @@
             }
         }
 
+        // Alerts store their severity in kind (see saveTelegramAlert).
+        function alertSeverity(c) {
+            return c.kind === 'ask' ? 'Critical' : (c.kind === 'todo' ? 'Warning' : 'Info');
+        }
+
         function renderGroupsHTML(groups) {
             let html = '';
             for (const group of groups) {
@@ -3044,7 +3048,8 @@
                 const muteClass = chatMuted ? 'active' : '';
                 const chatTracked = trackedChats[group.chat_jid] || false;
                 const trackClass = chatTracked ? 'active' : '';
-                const showTrack = extractionFilterMode === 'allowlist';
+                const isAlerts = filtered[0].source === 'telegram';
+                const showTrack = extractionFilterMode === 'allowlist' && !isAlerts;
 
                 let metaText = group.is_group ? 'group &middot; ' : '';
                 if (isSearching) {
@@ -3061,21 +3066,22 @@
                         <div class="group-header-left">
                             <div class="group-avatar"${avatarStyle}>${getInitials(group.name)}</div>
                             <span class="group-name">${esc(group.name)}</span>
-                            <button class="favorite-btn group-fav-btn ${chatStarClass}" onclick="event.stopPropagation();toggleChatFavorite('${escAttr(group.chat_jid)}','${escAttr(group.name)}',${group.is_group})"><svg viewBox="0 0 24 24" fill="${chatStarFill}" stroke="currentColor" stroke-width="1.5"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg></button>
-                            ${showTrack ? `<button class="track-btn group-fav-btn ${trackClass}" onclick="event.stopPropagation();toggleChatTrack('${escAttr(group.chat_jid)}','${escAttr(group.name)}',${group.is_group})" title="${chatTracked ? 'Remove from focus list' : 'Always scan this chat'}"><svg viewBox="0 0 24 24" fill="${chatTracked ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/></svg></button>` : ''}
-                            <button class="mute-btn group-fav-btn ${muteClass}" onclick="event.stopPropagation();toggleChatMute('${escAttr(group.chat_jid)}','${escAttr(group.name)}')" title="${chatMuted ? 'Resume scanning' : 'Pause scanning'}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="9" y1="7" x2="9" y2="17"/><line x1="15" y1="7" x2="15" y2="17"/></svg></button>
+                            ${isAlerts ? '' : `<button class="favorite-btn group-fav-btn ${chatStarClass}" onclick="event.stopPropagation();toggleChatFavorite('${escJs(group.chat_jid)}','${escJs(group.name)}',${group.is_group})"><svg viewBox="0 0 24 24" fill="${chatStarFill}" stroke="currentColor" stroke-width="1.5"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg></button>`}
+                            ${showTrack ? `<button class="track-btn group-fav-btn ${trackClass}" onclick="event.stopPropagation();toggleChatTrack('${escJs(group.chat_jid)}','${escJs(group.name)}',${group.is_group})" title="${chatTracked ? 'Remove from focus list' : 'Always scan this chat'}"><svg viewBox="0 0 24 24" fill="${chatTracked ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/></svg></button>` : ''}
+                            ${isAlerts ? '' : `<button class="mute-btn group-fav-btn ${muteClass}" onclick="event.stopPropagation();toggleChatMute('${escJs(group.chat_jid)}','${escJs(group.name)}')" title="${chatMuted ? 'Resume scanning' : 'Pause scanning'}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="9" y1="7" x2="9" y2="17"/><line x1="15" y1="7" x2="15" y2="17"/></svg></button>`}
                             <span class="group-meta">${metaText}</span>
                         </div>
                         <div class="group-header-right">
-                            ${youOwe > 0 ? `<span class="group-badge owe">${youOwe} you owe</span>` : ''}
+                            ${youOwe > 0 && !isAlerts ? `<span class="group-badge owe">${youOwe} you owe</span>` : ''}
                             ${theyOwe > 0 ? `<span class="group-badge owed">${theyOwe} they owe</span>` : ''}
                         </div>
                     </div>`;
 
                 for (const c of filtered) {
                     const isResolved = c.status !== 'open';
-                    const dirClass = c.direction === 'you_owe' ? 'you-owe' : 'they-owe';
-                    const dirLabel = c.direction === 'you_owe' ? 'You owe' : 'They owe';
+                    const severity = isAlerts ? alertSeverity(c) : '';
+                    const dirClass = isAlerts ? (severity === 'Info' ? 'they-owe' : 'you-owe') : (c.direction === 'you_owe' ? 'you-owe' : 'they-owe');
+                    const dirLabel = isAlerts ? severity : (c.direction === 'you_owe' ? 'You owe' : 'They owe');
                     const starFill = c.favorited ? 'currentColor' : 'none';
                     const starClass = c.favorited ? 'active' : '';
                     const starSvg = `<svg viewBox="0 0 24 24" fill="${starFill}" stroke="currentColor" stroke-width="1.5"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>`;
@@ -3097,7 +3103,7 @@
                                 <div class="commitment-title"${titleStyle}>${esc(c.title)}</div>
                                 ${!isResolved ? `<div class="commitment-context" style="margin-top:2px;font-size:12px;color:var(--ink-secondary)">${group.is_group ? 'In ' + esc(group.name) : esc(chatLabel(c))}${c.source_time ? ' · ' + esc(c.source_time) : ''}</div>` : ''}
                                 ${!isResolved && c.context && c.context !== 'To-do' && c.context !== 'Ask' && c.context !== 'Note' && c.context !== 'Owe' ? `<div class="commitment-context">${esc(c.context)}</div>` : ''}
-                                ${!isResolved && c.source_quote ? `<div class="commitment-source">${chatSvg}<div class="source-text"><span class="source-quote">"${esc(c.source_quote)}"</span>${c.source_time ? `<span class="source-time">${esc(c.source_time)}</span>` : ''}</div></div>` : ''}
+                                ${!isResolved && c.source_quote && !isAlerts ? `<div class="commitment-source">${chatSvg}<div class="source-text"><span class="source-quote">"${esc(c.source_quote)}"</span>${c.source_time ? `<span class="source-time">${esc(c.source_time)}</span>` : ''}</div></div>` : ''}
                                 <div class="commitment-meta">
                                     <span class="commitment-direction ${dirClass}">${dirLabel}</span>
                                     ${statusBadge}
@@ -3109,14 +3115,14 @@
                                 </div>
                             </div>
                             ${!isResolved ? `<button class="reminder-btn ${bellClass}" data-reminder-id="${escAttr(c.id)}">${bellSvg}</button>
-                            <button class="favorite-btn ${starClass}" onclick="toggleFavorite('${escAttr(c.id)}')">${starSvg}</button>
+                            <button class="favorite-btn ${starClass}" onclick="toggleFavorite('${escJs(c.id)}')">${starSvg}</button>
                             <div class="commitment-actions">
-                                <button class="action-btn" onclick="showReply('${escAttr(c.id)}','${escAttr(c.chat_jid)}')">Reply</button>
-                                <button class="action-btn" onclick="snoozeWeek('${escAttr(c.id)}')">Snooze</button>
-                                <button class="action-btn done" onclick="updateStatus('${escAttr(c.id)}','resolved')">Done</button>
-                                <button class="action-btn" onclick="updateStatus('${escAttr(c.id)}','dismissed')">Dismiss</button>
+                                ${isAlerts ? '' : `<button class="action-btn" onclick="showReply('${escJs(c.id)}','${escJs(c.chat_jid)}')">Reply</button>`}
+                                <button class="action-btn" onclick="snoozeWeek('${escJs(c.id)}')">Snooze</button>
+                                <button class="action-btn done" onclick="updateStatus('${escJs(c.id)}','resolved')">Done</button>
+                                <button class="action-btn" onclick="updateStatus('${escJs(c.id)}','dismissed')">Dismiss</button>
                             </div>` : `<div class="commitment-actions" style="opacity:1;">
-                                <button class="action-btn" onclick="reopenCommitment('${escAttr(c.id)}')">Reopen</button>
+                                <button class="action-btn" onclick="reopenCommitment('${escJs(c.id)}')">Reopen</button>
                             </div>`}
                         </div>
                         ${!isResolved ? `<div class="reply-area hidden" id="reply-${escAttr(c.id)}"></div>` : ''}
@@ -3212,10 +3218,10 @@
                             ${c.context ? `<div class="commitment-context">${esc(c.context)}</div>` : ''}
                             ${c.source_quote ? `<div class="commitment-source">${chatSvg}<div class="source-text"><span class="source-quote">"${esc(c.source_quote)}"</span>${c.source_time ? `<span class="source-time">${esc(c.source_time)}</span>` : ''}</div></div>` : ''}
                             <div class="commitment-actions followup-actions">
-                                ${c.source !== 'inbox' && c.direction === 'they_owe' ? `<button class="action-btn" onclick="nudge('${escAttr(c.id)}','${escAttr(c.chat_jid)}')">Nudge</button>` : ''}
-                                <button class="action-btn" onclick="snoozeWeek('${escAttr(c.id)}')">Snooze</button>
-                                <button class="action-btn done" onclick="updateStatus('${escAttr(c.id)}','resolved')">Done</button>
-                                <button class="action-btn" onclick="updateStatus('${escAttr(c.id)}','dismissed')">Dismiss</button>
+                                ${c.source !== 'inbox' && c.direction === 'they_owe' ? `<button class="action-btn" onclick="nudge('${escJs(c.id)}','${escJs(c.chat_jid)}')">Nudge</button>` : ''}
+                                <button class="action-btn" onclick="snoozeWeek('${escJs(c.id)}')">Snooze</button>
+                                <button class="action-btn done" onclick="updateStatus('${escJs(c.id)}','resolved')">Done</button>
+                                <button class="action-btn" onclick="updateStatus('${escJs(c.id)}','dismissed')">Dismiss</button>
                             </div>
                         </div>
                     </div>
@@ -3330,7 +3336,7 @@
 
             let html = `<div class="reminder-popover-title">Remind me</div>`;
             for (const p of presets) {
-                html += `<button class="reminder-option" onclick="setReminderPreset('${escAttr(id)}','${escAttr(p.iso)}')">
+                html += `<button class="reminder-option" onclick="setReminderPreset('${escJs(id)}','${escJs(p.iso)}')">
                     <span class="ro-icon">${p.icon}</span>
                     <span><span class="ro-label">${p.label}</span><div class="ro-detail">${p.detail}</div></span>
                 </button>`;
@@ -3341,7 +3347,7 @@
             const defaultVal = toLocalISO(tomorrow);
             html += `<div class="reminder-custom-row">
                 <input type="datetime-local" value="${defaultVal}" min="${minVal}">
-                <button onclick="setReminderCustom('${id}',this)">Set</button>
+                <button onclick="setReminderCustom('${escJs(id)}',this)">Set</button>
             </div>`;
             if (hasExisting) {
                 html += `<div class="reminder-divider"></div>`;
@@ -3385,7 +3391,7 @@
                 await api('/api/commitments/remind', {
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({id, remind_at: iso})
+                    body: JSON.stringify({id, remind_at: new Date(iso).toISOString()})
                 });
                 loadDashboard();
             } catch(e) { console.error('set reminder error:', e); }
@@ -3400,7 +3406,7 @@
                 await api('/api/commitments/remind', {
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({id, remind_at: input.value})
+                    body: JSON.stringify({id, remind_at: new Date(input.value).toISOString()})
                 });
                 loadDashboard();
             } catch(e) { console.error('set reminder error:', e); }
@@ -3542,6 +3548,7 @@
                     statusEl.textContent = s.has_token
                         ? 'Configured — polling ' + (s.url || s.default_url || '')
                         : 'Add ALERT_API_TOKEN below (Bearer auth — separate from PowerBI ?token=)';
+                    if (s.env_override) statusEl.textContent += ' (set by environment variables, which override this form)';
                 }
             } catch (e) {}
         }
@@ -3597,11 +3604,11 @@
             const msg = document.getElementById('alerts-msg');
             try {
                 const r = await api('/api/settings/alerts/poll', {method: 'POST'});
-                const n = r.status && r.status.last_fetched != null ? r.status.last_fetched : 0;
-                msg.textContent = r.ok ? ('Poll OK — fetched ' + n + ' alert(s)') : ('Poll failed: ' + (r.error || 'unknown'));
+                const n = r.delivered || 0;
+                msg.textContent = r.ok ? ('Poll OK — ' + n + ' new alert(s)') : ('Poll failed: ' + (r.error || 'unknown'));
                 msg.style.color = r.ok ? 'var(--growth)' : 'var(--danger)';
                 msg.style.display = 'block';
-                if (r.ok && n > 0) loadCommitments();
+                if (r.ok && n > 0) loadDashboard(true);
             } catch (e) {
                 msg.textContent = 'Error: ' + e.message;
                 msg.style.color = 'var(--danger)';
@@ -3618,10 +3625,10 @@
                 const r = await api('/api/settings/alerts/backfill', {method: 'POST'});
                 const n = r.delivered != null ? r.delivered : 0;
                 msg.textContent = r.ok
-                    ? (n > 0 ? ('Pulled ' + n + ' alert(s) into WhatsApp + Inbox') : 'No pending alerts on Railway (queue empty)')
+                    ? (n > 0 ? ('Pulled ' + n + ' alert(s) into WhatsApp + UB Cares') : 'No pending alerts on Railway (queue empty)')
                     : ('Backfill failed: ' + (r.error || 'unknown'));
                 msg.style.color = r.ok ? 'var(--growth)' : 'var(--danger)';
-                if (r.ok && n > 0) loadCommitments();
+                if (r.ok && n > 0) loadDashboard(true);
             } catch (e) {
                 msg.textContent = 'Error: ' + e.message;
                 msg.style.color = 'var(--danger)';
@@ -3765,7 +3772,6 @@
                             <span style="color: var(--ink-faint); margin: 0 4px;">in</span>
                             <span style="color: var(--ink-secondary);">${escapeHtml(msg.chat_name || 'DM')}</span>
                             <span style="float:right; color: var(--ink-faint);">${time}</span>
-                            <div style="margin-top: 2px; color: var(--ink-tertiary);">${escapeHtml(msg.content)}</div>
                         </div>`;
                     }
                 }
@@ -3805,7 +3811,7 @@
         });
 
         // ── Connection status polling ──
-        setInterval(async () => {
+        async function refreshConnectionStatus() {
             if (!document.getElementById('screen-main').classList.contains('active')) return;
             try {
                 const s = await api('/api/status');
@@ -3822,26 +3828,30 @@
                     label.textContent = 'Disconnected';
                 }
             } catch {}
-        }, 15000);
+        }
+        setInterval(refreshConnectionStatus, 15000);
 
         // ── Auto-refresh ──
-        setInterval(() => {
-            if (document.getElementById('screen-main').classList.contains('active')) {
-                loadDashboard(true);
-            }
-        }, 30000);
+        function autoRefresh() {
+            if (!document.getElementById('screen-main').classList.contains('active')) return;
+            // Re-rendering would discard a half-typed reply or the search results.
+            if (document.querySelector('#commitments-container textarea')) return;
+            if (document.getElementById('search-input').value.trim()) return;
+            loadDashboard(true);
+        }
+        setInterval(autoRefresh, 30000);
 
         // ── Multi-tab sync ──
         const bc = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('commit-sync') : null;
         function broadcastChange() { if (bc) bc.postMessage('refresh'); }
-        if (bc) bc.onmessage = () => {
-            if (document.getElementById('screen-main').classList.contains('active')) loadDashboard(true);
-        };
+        if (bc) bc.onmessage = autoRefresh;
 
         // ── Theme persistence ──
         if (localStorage.getItem('commit-theme') === 'dark') {
             document.documentElement.setAttribute('data-theme', 'dark');
         }
+
+        api('/api/version').then(v => { document.getElementById('app-version').textContent = 'v' + v.version; }).catch(() => {});
 
         // ── Boot ──
         init();

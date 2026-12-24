@@ -2,6 +2,7 @@
 owe
 commit
 *.exe
+*.exe~
 
 # Go build
 .build/
